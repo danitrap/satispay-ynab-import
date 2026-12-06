@@ -23,7 +23,7 @@
     "wrangler": "^4.168.0"
   },
   "dependencies": {
-    "effect": "^4.1.6",
+    "effect": "^4.2.0",
     "read-excel-file": "^9.3.20"
   }
 }
