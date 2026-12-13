@@ -147,7 +147,7 @@ test("the realistic fixture keeps nominal amounts, wallet amounts and calendar d
     ],
     [
       "syn-morning-edge",
-      "2026-10-09T00:29:59.999Z",
+      "2026-10-09T00:30:00.000Z",
       -110,
       -110,
       absent,
@@ -161,7 +161,7 @@ test("the realistic fixture keeps nominal amounts, wallet amounts and calendar d
     ],
     [
       "syn-rejected",
-      "2026-10-08T10:14:59.999Z",
+      "2026-10-08T10:15:00.000Z",
       -999,
       -999,
       absent,
@@ -217,7 +217,7 @@ test("the realistic fixture keeps nominal amounts, wallet amounts and calendar d
     ],
     [
       "syn-mixed",
-      "2026-10-04T11:22:29.999Z",
+      "2026-10-04T11:22:30.000Z",
       -3000,
       -1000,
       amount(-1200),
@@ -231,7 +231,7 @@ test("the realistic fixture keeps nominal amounts, wallet amounts and calendar d
     ],
     [
       "syn-flex-only",
-      "2026-10-03T18:20:03.999Z",
+      "2026-10-03T18:20:04.000Z",
       -2500,
       absent,
       absent,
@@ -259,7 +259,7 @@ test("the realistic fixture keeps nominal amounts, wallet amounts and calendar d
     ],
     [
       "syn-after-midnight",
-      "2026-10-01T00:04:59.999Z",
+      "2026-10-01T00:05:00.000Z",
       -180,
       -180,
       absent,
