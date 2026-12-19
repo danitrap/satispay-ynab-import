@@ -13,7 +13,6 @@ export type YnabAccountId = string & Brand.Brand<"YnabAccountId">;
 export type YnabPlanId = string & Brand.Brand<"YnabPlanId">;
 
 // Constructors are pure. Casts live only here, after validating the invariant.
-// Temporary CI proof comment to exercise live diff-scoped Stryker execution on Linux.
 export const makeCents = (value: number): Cents | null =>
   Number.isSafeInteger(value) ? (value as Cents) : null;
 export const makeMilliunits = (value: number): Milliunits | null =>
