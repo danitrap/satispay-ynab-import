@@ -52,7 +52,7 @@ export function normalizeBaseUrl(rawUrl) {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid target URL: ${trimmed}`);
+    throw new Error("Invalid target URL.");
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
@@ -72,38 +72,18 @@ export function joinSmokeUrl(baseUrl, path) {
   return `${normalizedBase}${normalizedPath}`;
 }
 
-function normalizeCfAccessCredentials(rawClientId, rawClientSecret, baseUrl) {
-  const cfAccessClientId = String(rawClientId ?? "").trim() || undefined;
-  const cfAccessClientSecret = String(rawClientSecret ?? "").trim() || undefined;
-  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
-    throw new Error(
-      "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must either both be set or both be omitted.",
-    );
-  }
-  if (cfAccessClientId && cfAccessClientSecret && new URL(baseUrl).protocol !== "https:") {
-    throw new Error("Cloudflare Access credentials require an https:// target URL.");
-  }
-  return cfAccessClientId && cfAccessClientSecret ? { cfAccessClientId, cfAccessClientSecret } : {};
-}
-
 function normalizeSmokeOptions(rawOptions) {
   const baseUrl = normalizeBaseUrl(rawOptions.baseUrl);
   const userAgent = String(rawOptions.userAgent ?? DEFAULT_USER_AGENT).trim();
   if (!userAgent) {
     throw new Error("User-Agent must be a non-empty string.");
   }
-  const credentials = normalizeCfAccessCredentials(
-    rawOptions.cfAccessClientId,
-    rawOptions.cfAccessClientSecret,
-    baseUrl,
-  );
   return {
     baseUrl,
     userAgent,
     attempts: parsePositiveInt(rawOptions.attempts, "attempts", DEFAULT_ATTEMPTS),
     delayMs: parseNonNegativeInt(rawOptions.delayMs, "delayMs", DEFAULT_DELAY_MS),
     timeoutMs: parsePositiveInt(rawOptions.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
-    ...credentials,
   };
 }
 
@@ -158,8 +138,6 @@ export function parseSmokeOptions(argv = process.argv.slice(2), env = process.en
     attempts: args.attempts ?? env.SMOKE_ATTEMPTS,
     delayMs: args.delayMs ?? env.SMOKE_DELAY_MS,
     timeoutMs: args.timeoutMs ?? env.SMOKE_TIMEOUT_MS,
-    cfAccessClientId: env.CF_ACCESS_CLIENT_ID,
-    cfAccessClientSecret: env.CF_ACCESS_CLIENT_SECRET,
   });
 }
 
@@ -168,22 +146,10 @@ export function buildSmokeHeaders(options) {
   if (!userAgent) {
     throw new Error("User-Agent must be a non-empty string.");
   }
-  const cfAccessClientId = String(options.cfAccessClientId ?? "").trim() || undefined;
-  const cfAccessClientSecret = String(options.cfAccessClientSecret ?? "").trim() || undefined;
-  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
-    throw new Error(
-      "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must either both be set or both be omitted.",
-    );
-  }
-  const headers = {
+  return {
     "User-Agent": userAgent,
     Accept: "application/json",
   };
-  if (cfAccessClientId && cfAccessClientSecret) {
-    headers["CF-Access-Client-Id"] = cfAccessClientId;
-    headers["CF-Access-Client-Secret"] = cfAccessClientSecret;
-  }
-  return headers;
 }
 
 function validateJsonContentType(response) {
@@ -275,17 +241,56 @@ function isRetryableStatus(status) {
   return status >= 500 && status <= 599;
 }
 
+export function redactTargetUrl(text, baseUrl) {
+  const raw = String(text ?? "");
+  if (!raw || !baseUrl) return raw;
+  const candidates = new Set();
+  const trimmed = String(baseUrl).trim().replace(/\/+$/, "");
+  if (trimmed) {
+    candidates.add(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin && parsed.origin !== "null") candidates.add(parsed.origin);
+    if (parsed.host) candidates.add(parsed.host);
+    if (parsed.hostname) candidates.add(parsed.hostname);
+  } catch {
+    // Ignore unparseable baseUrl values.
+  }
+  const sorted = [...candidates]
+    .filter((entry) => entry.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  let sanitized = raw;
+  for (const candidate of sorted) {
+    const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    sanitized = sanitized.replace(new RegExp(escaped, "gi"), "[redacted]");
+  }
+  return sanitized;
+}
+
 export function sanitizeRedirectLocation(location, baseUrl) {
   const trimmed = String(location ?? "").trim();
   if (!trimmed) return "";
+  let baseOrigin = null;
+  try {
+    baseOrigin = new URL(baseUrl).origin;
+  } catch {
+    baseOrigin = null;
+  }
   try {
     const parsed = new URL(trimmed, baseUrl);
     if (parsed.origin && parsed.origin !== "null") {
+      if (baseOrigin && parsed.origin === baseOrigin) {
+        return parsed.pathname;
+      }
       return `${parsed.origin}${parsed.pathname}`;
     }
     return parsed.pathname;
   } catch {
-    return trimmed.replace(/[?#].*$/, "").replace(/^([a-zA-Z][a-zA-Z\d+\-.]*:\/\/)[^/@]*@/, "$1");
+    const fallback = trimmed
+      .replace(/[?#].*$/, "")
+      .replace(/^([a-zA-Z][a-zA-Z\d+\-.]*:\/\/)[^/@]*@/, "$1");
+    return redactTargetUrl(fallback, baseUrl);
   }
 }
 
@@ -417,7 +422,9 @@ async function executeCheck(check, options, deps) {
       };
     } catch (error) {
       lastStatus = null;
-      lastError = error instanceof Error ? error.message || error.name : "Network request failed";
+      const rawMessage =
+        error instanceof Error ? error.message || error.name : "Network request failed";
+      lastError = redactTargetUrl(rawMessage, options.baseUrl);
       if (attempt < options.attempts) {
         await deps.sleepFn(options.delayMs * 2 ** (attempt - 1));
         continue;
@@ -471,11 +478,11 @@ export async function runPostDeploySmoke(rawOptions, deps = {}) {
 }
 
 export function formatSmokeReport(report) {
-  const lines = [`Post-deploy smoke target: ${report.baseUrl}`];
+  const lines = ["Post-deploy smoke target: [redacted]"];
   for (const check of report.checks) {
     const badge = check.ok ? "PASS" : "FAIL";
     const status = check.status === null ? "ERR" : String(check.status);
-    const detail = check.error ? ` — ${check.error}` : "";
+    const detail = check.error ? ` — ${redactTargetUrl(check.error, report.baseUrl)}` : "";
     lines.push(
       `[${badge}] ${check.method} ${check.path} (HTTP ${status}, attempts=${check.attempts}, ${check.durationMs}ms)${detail}`,
     );
@@ -492,7 +499,9 @@ async function main() {
     console.log(formatSmokeReport(report));
     if (!report.ok) process.exitCode = 1;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const targetUrl = process.env.SMOKE_BASE_URL ?? process.env.WORKER_URL;
+    console.error(redactTargetUrl(rawMessage, targetUrl));
     process.exitCode = 1;
   }
 }
