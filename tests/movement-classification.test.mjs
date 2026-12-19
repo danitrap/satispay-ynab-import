@@ -379,6 +379,59 @@ test("unapproved merchant refunds do not block mixed-funding refund adjustment",
   }
 });
 
+test("wallet balance check is unavailable when an unapproved merchant refund sits in the compared interval", () => {
+  for (const finalBalance of [10000, 11000]) {
+    const classification = classify(
+      [
+        movement({
+          id: "approved-refund",
+          day: 3,
+          kind: "merchantRefund",
+          nominal: 1000,
+          wallet: 1000,
+          walletBalance: amount(finalBalance),
+          name: "Cafe",
+        }),
+        movement({
+          id: "declined-refund",
+          day: 2,
+          kind: "merchantRefund",
+          nominal: 1000,
+          wallet: 1000,
+          walletBalance: amount(9600),
+          satispayApproval: "notApproved",
+          name: "Cafe",
+        }),
+        movement({
+          id: "purchase",
+          day: 1,
+          nominal: -1000,
+          wallet: -400,
+          mealVoucherAmount: amount(-600),
+          walletBalance: amount(9600),
+          name: "Cafe",
+        }),
+      ],
+      { includesWalletBalance: true },
+    );
+
+    assert.equal(find(classification, "approved-refund")._tag, "ImportCandidate");
+    assert.equal(find(classification, "approved-refund").walletAmount, 400);
+    assert.equal(find(classification, "declined-refund")._tag, "RejectedMovement");
+    assert.equal(find(classification, "declined-refund").reason, "not_approved");
+    assert.equal(classification.refundsUnresolved, 0);
+    assert.equal(classification.refundsAdjusted, 1);
+    assert.deepEqual(classification.balanceCheck, {
+      status: "unavailable",
+      reason: "unresolved_or_invalid_wallet_amount",
+    });
+    assert.equal(classification.totals._tag, "Exact");
+    assert.equal(classification.totals.inflowMilliunits, 4000);
+    assert.equal(classification.totals.outflowMilliunits, 4000);
+    assert.equal(classification.totals.netMilliunits, 0);
+  }
+});
+
 test("the wallet balance check compares snapshot change with wallet amounts in the interval", () => {
   const rows = (recentBalance) => [
     movement({
