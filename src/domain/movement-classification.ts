@@ -111,7 +111,8 @@ type WalletResolution =
   | { readonly _tag: "Amount"; readonly amountCents: Cents; readonly adjusted: boolean }
   | { readonly _tag: "Empty" }
   | { readonly _tag: "Issue"; readonly issue: WalletIssue }
-  | { readonly _tag: "Provisional"; readonly amountCents: Cents; readonly reason: AmbiguityReason };
+  | { readonly _tag: "Provisional"; readonly amountCents: Cents; readonly reason: AmbiguityReason }
+  | { readonly _tag: "UnresolvedRefund"; readonly amountCents: Cents };
 
 type IndexedPurchase = {
   time: number;
@@ -267,6 +268,14 @@ function resolveWallets(movements: readonly SatispayMovement[]): {
     // A benefit-only refund does not move the cash wallet.
     if (movement.reportedWalletAmount._tag === "Absent") continue;
     const reported = movement.reportedWalletAmount;
+    if (movement.satispayApproval !== "approved") {
+      // Unapproved refunds do not match approved purchases, and their reported wallet amount may
+      // still mix benefit funds, so balance verification cannot sum them as exact cash.
+      if (reported._tag === "Amount" && reported.cents !== 0) {
+        resolutions[index] = { _tag: "UnresolvedRefund", amountCents: reported.cents };
+      }
+      continue;
+    }
     if (reported._tag !== "Amount" || reported.cents <= 0) {
       resolutions[index] = { _tag: "Issue", issue: "invalid_refund_amount" };
       refundsUnresolved++;
@@ -415,7 +424,12 @@ function walletBalanceCheck(
   const oldest = anchors[anchors.length - 1];
   // The oldest snapshot already includes that movement: exclude it from the compared interval.
   const considered = resolutions.slice(recent.index, oldest.index);
-  if (considered.some((row) => row._tag === "Issue" || row._tag === "Provisional")) {
+  if (
+    considered.some(
+      (row) =>
+        row._tag === "Issue" || row._tag === "Provisional" || row._tag === "UnresolvedRefund",
+    )
+  ) {
     return { status: "unavailable", reason: "unresolved_or_invalid_wallet_amount" };
   }
   const expected = recent.balance - oldest.balance;
