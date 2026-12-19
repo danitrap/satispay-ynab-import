@@ -280,13 +280,103 @@ test("an unapproved merchant refund is rejected and a non-positive refund amount
   ]);
   assert.equal(find(unapproved, "refund")._tag, "RejectedMovement");
   assert.equal(find(unapproved, "refund").reason, "not_approved");
-  assert.equal(unapproved.refundsUnresolved, 1);
+  assert.equal(unapproved.refundsUnresolved, 0);
+  assert.equal(unapproved.refundsAdjusted, 0);
 
   const nonPositive = classify([
     movement({ id: "refund", kind: "merchantRefund", nominal: 1000, wallet: 0 }),
   ]);
   assert.equal(find(nonPositive, "refund").reason, "invalid_refund_amount");
   assert.equal(nonPositive.refundsUnresolved, 1);
+});
+
+test("unapproved merchant refunds do not consume remaining amounts on wallet-only purchases", () => {
+  for (const [declinedDay, approvedDay] of [
+    [2, 3],
+    [3, 2],
+  ]) {
+    const classification = classify([
+      movement({
+        id: "approved-refund",
+        day: approvedDay,
+        kind: "merchantRefund",
+        nominal: 7,
+        wallet: 7,
+        name: "Cafe",
+      }),
+      movement({
+        id: "declined-refund",
+        day: declinedDay,
+        kind: "merchantRefund",
+        nominal: 1,
+        wallet: 1,
+        satispayApproval: "notApproved",
+        name: "Cafe",
+      }),
+      movement({
+        id: "purchase",
+        day: 1,
+        nominal: -7,
+        wallet: -7,
+        name: "Cafe",
+      }),
+    ]);
+
+    const approvedRefund = find(classification, "approved-refund");
+    const declinedRefund = find(classification, "declined-refund");
+    assert.equal(approvedRefund._tag, "ImportCandidate");
+    assert.equal(approvedRefund.walletAmount, 7);
+    assert.equal(declinedRefund._tag, "RejectedMovement");
+    assert.equal(declinedRefund.reason, "not_approved");
+    assert.equal(classification.refundsUnresolved, 0);
+    assert.equal(classification.refundsAdjusted, 0);
+  }
+});
+
+test("unapproved merchant refunds do not block mixed-funding refund adjustment", () => {
+  for (const declinedWallet of [1000, 400]) {
+    for (const [declinedDay, approvedDay] of [
+      [2, 3],
+      [3, 2],
+    ]) {
+      const classification = classify([
+        movement({
+          id: "approved-refund",
+          day: approvedDay,
+          kind: "merchantRefund",
+          nominal: 1000,
+          wallet: 1000,
+          name: "Cafe",
+        }),
+        movement({
+          id: "declined-refund",
+          day: declinedDay,
+          kind: "merchantRefund",
+          nominal: 1000,
+          wallet: declinedWallet,
+          satispayApproval: "notApproved",
+          name: "Cafe",
+        }),
+        movement({
+          id: "purchase",
+          day: 1,
+          nominal: -1000,
+          wallet: -400,
+          mealVoucherAmount: amount(-600),
+          name: "Cafe",
+        }),
+      ]);
+
+      const approvedRefund = find(classification, "approved-refund");
+      const declinedRefund = find(classification, "declined-refund");
+      assert.equal(approvedRefund._tag, "ImportCandidate");
+      assert.equal(approvedRefund.walletAmount, 400);
+      assert.equal(declinedRefund._tag, "RejectedMovement");
+      assert.equal(declinedRefund.reason, "not_approved");
+      assert.equal(classification.refundsUnresolved, 0);
+      assert.equal(classification.refundsAdjusted, 1);
+    }
+  }
 });
 
 test("the wallet balance check compares snapshot change with wallet amounts in the interval", () => {

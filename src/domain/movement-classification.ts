@@ -263,7 +263,7 @@ function resolveWallets(movements: readonly SatispayMovement[]): {
   };
 
   for (const [index, movement] of movements.entries()) {
-    if (movement.kind !== "merchantRefund") continue;
+    if (movement.kind !== "merchantRefund" || movement.satispayApproval !== "approved") continue;
     // A benefit-only refund does not move the cash wallet.
     if (movement.reportedWalletAmount._tag === "Absent") continue;
     const reported = movement.reportedWalletAmount;
