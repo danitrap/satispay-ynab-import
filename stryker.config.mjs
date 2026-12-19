@@ -3,7 +3,7 @@ export default {
   testRunner: "command",
   commandRunner: {
     command:
-      "node --experimental-strip-types --test --test-isolation=none tests/domain.test.mjs tests/movement-classification.test.mjs tests/prepared-import.test.mjs tests/preview.test.mjs tests/ledger.test.mjs tests/satispay-export-reader.test.mjs tests/inspect-profile.test.mjs tests/import-identity.test.mjs tests/ynab-import.test.mjs tests/effect.test.mjs tests/external-contracts.test.mjs tests/import-handler.test.mjs tests/failure-contracts.test.mjs",
+      "node --experimental-strip-types --test tests/domain.test.mjs tests/movement-classification.test.mjs tests/prepared-import.test.mjs tests/preview.test.mjs tests/ledger.test.mjs tests/satispay-export-reader.test.mjs tests/inspect-profile.test.mjs tests/import-identity.test.mjs tests/ynab-import.test.mjs tests/effect.test.mjs tests/external-contracts.test.mjs tests/import-handler.test.mjs tests/failure-contracts.test.mjs",
   },
   ignorePatterns: [
     ".dev.vars",
