@@ -1,0 +1,56 @@
+# Post-deploy smoke test for the deployed Cloudflare Worker.
+#
+# Why `check_run` + `workflow_dispatch` instead of `deployment_status`:
+# Verified experimentally against GitHub API: Cloudflare Workers Builds does not
+# emit GitHub Deployments (`GET /repos/.../deployments` returns `[]`). It reports
+# builds via the `cloudflare-workers-and-pages` GitHub App as a `check_run` named
+# `Workers Builds: satispay-ynab-import` (with `/production/builds/` in `details_url`
+# on `main` and `/previews/` on pull requests).
+#
+# Configure repository variable `SMOKE_BASE_URL` (e.g. `https://<worker>.workers.dev`)
+# to enable automatic post-deploy smoke checks after production Workers Builds on `main`.
+name: Post-deploy smoke
+
+on:
+  check_run:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Target Worker base URL (defaults to repository variable SMOKE_BASE_URL)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'check_run' &&
+        github.event.check_run.app.slug == 'cloudflare-workers-and-pages' &&
+        github.event.check_run.name == 'Workers Builds: satispay-ynab-import' &&
+        github.event.check_run.conclusion == 'success' &&
+        github.event.check_run.check_suite.head_branch == 'main' &&
+        contains(format('{0}', github.event.check_run.details_url), '/production/builds/') &&
+        vars.SMOKE_BASE_URL != ''
+      )
+    concurrency:
+      group: smoke-post-deploy-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Run non-destructive post-deploy smoke test
+        env:
+          SMOKE_BASE_URL: ${{ inputs.base_url || vars.SMOKE_BASE_URL }}
+          # Only inject Cloudflare Access credentials when targeting the repository's configured SMOKE_BASE_URL.
+          CF_ACCESS_CLIENT_ID: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_ID || '' }}
+          CF_ACCESS_CLIENT_SECRET: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
+        run: npm run smoke:post-deploy

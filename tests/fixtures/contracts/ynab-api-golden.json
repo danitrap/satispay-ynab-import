@@ -1,0 +1,188 @@
+{
+  "planId": "00000000-0000-4000-8000-000000000101",
+  "accountId": "00000000-0000-4000-8000-000000000201",
+  "getPlansResponse": {
+    "data": {
+      "plans": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "name": "Synthetic Household Plan",
+          "last_modified_on": "2026-10-25T10:00:00+00:00",
+          "first_month": "2026-01-01",
+          "last_month": "2026-12-01",
+          "currency_format": {
+            "iso_code": "EUR",
+            "example_format": "123.456,78",
+            "decimal_digits": 2,
+            "decimal_separator": ",",
+            "symbol_first": false,
+            "group_separator": ".",
+            "currency_symbol": "€",
+            "display_symbol": true
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "name": "Synthetic Travel Plan",
+          "last_modified_on": "2026-09-12T08:15:00+00:00"
+        }
+      ],
+      "default_plan": null
+    }
+  },
+  "getAccountsResponse": {
+    "data": {
+      "accounts": [
+        {
+          "id": "00000000-0000-4000-8000-000000000201",
+          "name": "Satispay Cash Wallet",
+          "type": "checking",
+          "on_budget": true,
+          "closed": false,
+          "note": null,
+          "balance": 1235000,
+          "cleared_balance": 1217000,
+          "uncleared_balance": 18000,
+          "transfer_payee_id": "00000000-0000-4000-8000-000000000301",
+          "direct_import_linked": false,
+          "direct_import_in_error": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000202",
+          "name": "Satispay Old Closed",
+          "type": "checking",
+          "on_budget": true,
+          "closed": true,
+          "balance": 0,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000203",
+          "name": "Main Checking",
+          "type": "checking",
+          "on_budget": true,
+          "closed": false,
+          "balance": 5000000,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000204",
+          "name": "Satispay Tracking",
+          "type": "otherAsset",
+          "on_budget": false,
+          "closed": false,
+          "balance": 100000
+        }
+      ],
+      "server_knowledge": 4821
+    }
+  },
+  "getAccountResponse": {
+    "data": {
+      "account": {
+        "id": "00000000-0000-4000-8000-000000000201",
+        "name": "Satispay Cash Wallet",
+        "type": "checking",
+        "on_budget": true,
+        "closed": false,
+        "note": null,
+        "balance": 1235000,
+        "cleared_balance": 1217000,
+        "uncleared_balance": 18000,
+        "transfer_payee_id": "00000000-0000-4000-8000-000000000301",
+        "direct_import_linked": false,
+        "direct_import_in_error": false,
+        "deleted": false
+      }
+    }
+  },
+  "createTransactionsRequest": {
+    "transactions": [
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-15",
+        "amount": -3400,
+        "payee_name": "Forno Contrattuale",
+        "memo": "Colazione",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:11111111111111111111111111111111"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-20",
+        "amount": 18000,
+        "payee_name": "Libreria Contrattuale",
+        "memo": "[Satispay review] The original purchase is absent from this export. Using reported Disponibilità as the provisional wallet amount. Verify the cash/benefit split, correct the amount, then clear, approve and remove the orange flag.\nRimborso ordine precedente",
+        "cleared": "uncleared",
+        "approved": false,
+        "flag_color": "orange",
+        "import_id": "SPS:22222222222222222222222222222222"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-25",
+        "amount": -4600,
+        "payee_name": "Satispay — Altro",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:33333333333333333333333333333333"
+      }
+    ]
+  },
+  "createTransactionsResponse": {
+    "data": {
+      "transaction_ids": [
+        "00000000-0000-4000-8000-000000000901",
+        "00000000-0000-4000-8000-000000000902",
+        "00000000-0000-4000-8000-000000000903"
+      ],
+      "transaction": null,
+      "transactions": [
+        {
+          "id": "00000000-0000-4000-8000-000000000901",
+          "date": "2026-10-15",
+          "amount": -3400,
+          "memo": "Colazione",
+          "cleared": "cleared",
+          "approved": false,
+          "flag_color": null,
+          "account_id": "00000000-0000-4000-8000-000000000201",
+          "payee_name": "Forno Contrattuale",
+          "import_id": "SPS:11111111111111111111111111111111",
+          "deleted": false,
+          "subtransactions": []
+        }
+      ],
+      "duplicate_import_ids": [],
+      "server_knowledge": 4825
+    }
+  },
+  "createTransactionsPartialDuplicateResponse": {
+    "data": {
+      "transaction_ids": [
+        "00000000-0000-4000-8000-000000000911",
+        "00000000-0000-4000-8000-000000000912"
+      ],
+      "duplicate_import_ids": ["SPS:22222222222222222222222222222222"],
+      "server_knowledge": 4826
+    }
+  },
+  "errorResponses": {
+    "unauthorized": {
+      "error": {
+        "id": "401",
+        "name": "unauthorized",
+        "detail": "Unauthorized"
+      }
+    },
+    "rateLimited": {
+      "error": {
+        "id": "429",
+        "name": "too_many_requests",
+        "detail": "Too many requests"
+      }
+    }
+  }
+}
