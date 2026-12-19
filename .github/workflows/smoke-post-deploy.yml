@@ -7,7 +7,7 @@
 # `Workers Builds: satispay-ynab-import` (with `/production/builds/` in `details_url`
 # on `main` and `/previews/` on pull requests).
 #
-# Configure repository variable `SMOKE_BASE_URL` (e.g. `https://<worker>.workers.dev`)
+# Configure repository secret `SMOKE_BASE_URL` (e.g. `https://<worker>.workers.dev`)
 # to enable automatic post-deploy smoke checks after production Workers Builds on `main`.
 name: Post-deploy smoke
 
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: 'Target Worker base URL (defaults to repository variable SMOKE_BASE_URL)'
+        description: 'Target Worker base URL (defaults to repository secret SMOKE_BASE_URL)'
         required: false
         type: string
 
@@ -34,8 +34,7 @@ jobs:
         github.event.check_run.name == 'Workers Builds: satispay-ynab-import' &&
         github.event.check_run.conclusion == 'success' &&
         github.event.check_run.check_suite.head_branch == 'main' &&
-        contains(format('{0}', github.event.check_run.details_url), '/production/builds/') &&
-        vars.SMOKE_BASE_URL != ''
+        contains(format('{0}', github.event.check_run.details_url), '/production/builds/')
       )
     concurrency:
       group: smoke-post-deploy-production
@@ -48,9 +47,33 @@ jobs:
         with:
           node-version: '22'
       - name: Run non-destructive post-deploy smoke test
+        shell: bash
         env:
-          SMOKE_BASE_URL: ${{ inputs.base_url || vars.SMOKE_BASE_URL }}
-          # Only inject Cloudflare Access credentials when targeting the repository's configured SMOKE_BASE_URL.
-          CF_ACCESS_CLIENT_ID: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_ID || '' }}
-          CF_ACCESS_CLIENT_SECRET: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
-        run: npm run smoke:post-deploy
+          SMOKE_BASE_URL: ${{ inputs.base_url || secrets.SMOKE_BASE_URL }}
+        run: |
+          trimmed_url="${SMOKE_BASE_URL#"${SMOKE_BASE_URL%%[![:space:]]*}"}"
+          trimmed_url="${trimmed_url%"${trimmed_url##*[![:space:]]}"}"
+          if [ -z "$trimmed_url" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Error: SMOKE_BASE_URL is empty. Provide workflow_dispatch input 'base_url' or configure repository secret SMOKE_BASE_URL." >&2
+              exit 1
+            fi
+            echo "Skipping post-deploy smoke test: repository secret SMOKE_BASE_URL is not configured."
+            exit 0
+          fi
+          node -e '
+            const raw = (process.env.SMOKE_BASE_URL ?? "").trim();
+            const masks = new Set([raw, raw.replace(/\/+$/, "")]);
+            try {
+              const u = new URL(raw);
+              masks.add(u.origin);
+              masks.add(u.host);
+              masks.add(u.hostname);
+            } catch {}
+            for (const value of masks) {
+              if (value && value.length >= 4 && !/[\r\n]/.test(value)) {
+                console.log(`::add-mask::${value}`);
+              }
+            }
+          '
+          npm run smoke:post-deploy

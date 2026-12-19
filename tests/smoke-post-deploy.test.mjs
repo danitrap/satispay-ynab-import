@@ -10,6 +10,7 @@ import {
   formatSmokeReport,
   joinSmokeUrl,
   parseSmokeOptions,
+  redactTargetUrl,
   runPostDeploySmoke,
   sanitizeRedirectLocation,
 } from "../scripts/smoke-post-deploy.mjs";
@@ -75,40 +76,35 @@ function makeOverrideFetch(method, pathname, responseFactory) {
   };
 }
 
-test("smoke sends custom User-Agent, Accept JSON, manual redirect and optional CF Access headers without leaking secrets", async () => {
+test("smoke sends custom User-Agent, Accept JSON and manual redirect without printing the target URL", async () => {
   const recorded = [];
-  const secretId = "cf-id-do-not-print";
-  const secretValue = "cf-secret-do-not-print";
   const report = await runPostDeploySmoke(
     {
-      baseUrl: "https://worker.example.invalid/",
+      baseUrl: "https://secret-worker.example.invalid/",
       userAgent: "custom-smoke/2.0",
       attempts: 2,
       delayMs: 10,
       timeoutMs: 1000,
-      cfAccessClientId: secretId,
-      cfAccessClientSecret: secretValue,
     },
     { fetchFn: makeHealthyFetch(recorded), sleepFn: async () => {} },
   );
 
   assert.equal(report.ok, true);
-  assert.equal(report.baseUrl, "https://worker.example.invalid");
+  assert.equal(report.baseUrl, "https://secret-worker.example.invalid");
   assert.equal(report.checks.length, 4);
   assert.equal(recorded.length, 4);
 
   for (const call of recorded) {
     assert.equal(call.headers["User-Agent"], "custom-smoke/2.0");
     assert.equal(call.headers.Accept, "application/json");
-    assert.equal(call.headers["CF-Access-Client-Id"], secretId);
-    assert.equal(call.headers["CF-Access-Client-Secret"], secretValue);
+    assert.deepEqual(Object.keys(call.headers).sort(), ["Accept", "User-Agent"]);
     assert.equal(call.init.redirect, "manual");
     assert.ok(call.init.signal instanceof AbortSignal);
   }
 
   const output = formatSmokeReport(report);
-  assert.equal(output.includes(secretId), false);
-  assert.equal(output.includes(secretValue), false);
+  assert.equal(output.includes("secret-worker.example.invalid"), false);
+  assert.match(output, /^Post-deploy smoke target: \[redacted\]/);
   assert.match(output, /Summary: 4\/4 checks passed\./);
 });
 
@@ -225,13 +221,23 @@ test("real SMOKE_CHECKS fail fast on Cloudflare 1010, sanitized redirects, conte
         new Response("", {
           status: 302,
           headers: {
-            location:
-              "https://user:pass@team.cloudflareaccess.com/login?x=1#access_token=TOPSECRET",
+            location: "https://user:pass@auth.example.invalid/login?x=1#access_token=TOPSECRET",
           },
         }),
-      expectedPattern:
-        /redirect HTTP 302 -> https:\/\/team\.cloudflareaccess\.com\/login \(redirect/,
-      forbidden: ["TOPSECRET", "user:pass", "x=1", "access_token"],
+      expectedPattern: /redirect HTTP 302 -> https:\/\/auth\.example\.invalid\/login \(redirect/,
+      forbidden: ["TOPSECRET", "user:pass", "x=1", "access_token", "worker.example.invalid"],
+    },
+    {
+      label: "302 same-origin redirect omits the target origin",
+      response: () =>
+        new Response("", {
+          status: 302,
+          headers: {
+            location: "https://worker.example.invalid/login?next=/import#frag",
+          },
+        }),
+      expectedPattern: /redirect HTTP 302 -> \/login \(redirect/,
+      forbidden: ["worker.example.invalid", "next=", "frag"],
     },
     {
       label: "404 on /health",
@@ -475,69 +481,76 @@ test("timeout aborts when a real HTTP server sends 200 headers immediately but s
   }
 });
 
-test("CF Access credentials require https:// and paired values in both CLI parser and runPostDeploySmoke", async () => {
-  let fetched = false;
-  const neverFetch = async () => {
-    fetched = true;
-    throw new Error("Should not issue network request");
-  };
+test("network error messages and invalid target URL errors never leak the target host", async () => {
+  const report = await runPostDeploySmoke(
+    {
+      baseUrl: "https://secret-prod.example.invalid/",
+      attempts: 1,
+      delayMs: 0,
+      timeoutMs: 1000,
+    },
+    {
+      fetchFn: async () => {
+        throw new Error(
+          "getaddrinfo ENOTFOUND SECRET-PROD.EXAMPLE.INVALID while requesting https://secret-prod.example.invalid/health",
+        );
+      },
+      sleepFn: async () => {},
+    },
+  );
+
+  assert.equal(report.ok, false);
+  const formatted = formatSmokeReport(report);
+  assert.equal(formatted.toLowerCase().includes("secret-prod.example.invalid"), false);
+  assert.match(formatted, /ENOTFOUND \[redacted\]/);
 
   assert.throws(
-    () =>
-      parseSmokeOptions(["--base-url", "http://worker.example.invalid"], {
-        CF_ACCESS_CLIENT_ID: "id",
-        CF_ACCESS_CLIENT_SECRET: "secret",
-      }),
-    /require an https:\/\/ target URL/,
+    () => parseSmokeOptions(["--base-url", "not-a-valid-secret-host"], {}),
+    (error) => {
+      assert.match(error.message, /^Invalid target URL\.$/);
+      assert.equal(error.message.includes("not-a-valid-secret-host"), false);
+      return true;
+    },
   );
 
-  await assert.rejects(
-    () =>
-      runPostDeploySmoke(
-        {
-          baseUrl: "http://worker.example.invalid",
-          cfAccessClientId: "id",
-          cfAccessClientSecret: "secret",
-        },
-        { fetchFn: neverFetch },
-      ),
-    /require an https:\/\/ target URL/,
+  assert.equal(
+    redactTargetUrl(
+      "connect failed https://secret.example.invalid:8443/health (secret.example.invalid)",
+      "https://secret.example.invalid:8443/",
+    ),
+    "connect failed [redacted]/health ([redacted])",
   );
-
-  await assert.rejects(
-    () =>
-      runPostDeploySmoke(
-        {
-          baseUrl: "https://worker.example.invalid",
-          cfAccessClientId: "only-id",
-        },
-        { fetchFn: neverFetch },
-      ),
-    /CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET/,
-  );
-
-  assert.throws(
-    () => buildSmokeHeaders({ userAgent: DEFAULT_USER_AGENT, cfAccessClientSecret: "only-secret" }),
-    /CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET/,
-  );
-  assert.equal(fetched, false);
 });
 
-test("sanitizeRedirectLocation removes userinfo, query parameters, and fragments", () => {
+test("sanitizeRedirectLocation removes userinfo, query, fragments, and same-origin target host", () => {
   assert.equal(
     sanitizeRedirectLocation(
-      "https://user:pass@team.cloudflareaccess.com/login?x=1#access_token=TOPSECRET",
+      "https://user:pass@auth.example.invalid/login?x=1#access_token=TOPSECRET",
       "https://worker.example.invalid",
     ),
-    "https://team.cloudflareaccess.com/login",
+    "https://auth.example.invalid/login",
   );
   assert.equal(
     sanitizeRedirectLocation("/auth/callback?code=abc#frag", "https://worker.example.invalid"),
-    "https://worker.example.invalid/auth/callback",
+    "/auth/callback",
+  );
+  assert.equal(
+    sanitizeRedirectLocation(
+      "https://worker.example.invalid/auth/callback?code=abc#frag",
+      "https://worker.example.invalid",
+    ),
+    "/auth/callback",
   );
   assert.equal(
     sanitizeRedirectLocation("https://user:pass@bad host/path?q=1#frag", "not a url"),
     "https://bad host/path",
+  );
+  assert.equal(
+    sanitizeRedirectLocation(
+      "https://user:pass@worker.example.invalid bad/path?q=1#frag",
+      "https://worker.example.invalid",
+    ),
+    "[redacted] bad/path",
   );
 });
 
