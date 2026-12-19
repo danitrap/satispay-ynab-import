@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
+import { PreparedImportInputError } from "../src/application/prepared-import-input.ts";
+import { previewSummary } from "../src/application/preview.ts";
 import { previewSatispay } from "../src/infrastructure/preview-rows.ts";
 
 const hdr = [
@@ -83,4 +85,34 @@ test("formatted amounts are stable and milliunits stay exact", () => {
   assert.equal(p.outflowMilliunits, 90230);
   assert.equal(p.inflowMilliunits, 18200);
   assert.equal(p.netMilliunits, -72030);
+  assert.equal(
+    p.message,
+    "Dry run only. No transactions sent to YNAB. Transfers can be adjusted manually in YNAB.",
+  );
+});
+
+test("preview handles blank type labels, zero net totals without negative sign, and overflow", () => {
+  const p = previewSatispay([
+    hdr,
+    [day, "Shop", "", -10, "", "✅ Approvato", -10, null, null, 90, "out-1"],
+    [day, "Bank", "", 10, "", "✅ Approvato", 10, null, null, 100, "in-1"],
+  ]);
+  assert.deepEqual(p.byType["(vuoto)"], { include: 2, skip: 0, review: 0 });
+  assert.equal(p.outflowEur, "10.00");
+  assert.equal(p.inflowEur, "10.00");
+  assert.equal(p.netEur, "0.00");
+  assert.equal(p.byReason.wallet_outflow, 1);
+  assert.equal(p.byReason.wallet_inflow, 1);
+
+  assert.throws(
+    () =>
+      previewSummary({
+        movements: [],
+        refundsAdjusted: 0,
+        refundsUnresolved: 0,
+        balanceCheck: { status: "unavailable", reason: "insufficient_balance_snapshots" },
+        totals: { _tag: "Overflow" },
+      }),
+    (error) => error instanceof PreparedImportInputError && error.reason === "AmountOverflow",
+  );
 });

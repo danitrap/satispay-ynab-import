@@ -1,13 +1,18 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { importPrepared } from "../src/application/import-prepared.ts";
 import { YnabGateway } from "../src/application/ynab-gateway.ts";
 import { buildPreparedImport } from "../src/infrastructure/build-prepared-import.ts";
 import { handleRequestEffect } from "../src/http/handle-request.ts";
 import { appConfigLayer } from "../src/infrastructure/app-config.ts";
 import { requestLiveLayer } from "../src/main.ts";
-import { importIdentity } from "../src/application/ynab-transaction.ts";
+import {
+  importIdentity,
+  reviewMemo,
+  toYnabTransaction,
+  YnabImportIdentityError,
+} from "../src/application/ynab-transaction.ts";
 import { WorkbookReader } from "../src/application/workbook-reader.ts";
 
 // Pinned import identities for these synthetic Satispay movement identifiers.
@@ -204,4 +209,132 @@ test("the import use case translation keeps the pinned import identity", async (
     assert.equal(matches.length, 1, expected.movementId);
     assert.equal(matches[0].importId, expected.importId, expected.movementId);
   }
+});
+
+test("reviewMemo explains every ambiguity reason, preserves description separation, and clips at 500 chars", () => {
+  const expectedSnippets = {
+    ambiguous_refund_purchase: "Multiple original purchases match this refund.",
+    refund_purchase_not_in_export: "The original purchase is absent from this export.",
+    refund_purchase_funding_mismatch:
+      "The original purchase has inconsistent wallet/benefit funding.",
+    invalid_refund_details: "The refund details cannot be verified.",
+    refund_exceeds_remaining_amount:
+      "The refund exceeds the remaining wallet amount of the original purchase.",
+    partial_refund_split_unknown:
+      "The cash and benefit split of this partial refund cannot be determined.",
+  };
+  for (const [reason, snippet] of Object.entries(expectedSnippets)) {
+    const bare = reviewMemo(reason, "");
+    assert.ok(bare.includes(snippet), reason);
+    assert.equal(bare.includes("\n"), false, reason);
+    const withDesc = reviewMemo(reason, "Original note");
+    assert.ok(withDesc.endsWith("\nOriginal note"), reason);
+  }
+  const clipped = reviewMemo("invalid_refund_details", "x".repeat(600));
+  assert.equal(clipped.length, 500);
+});
+
+test("toYnabTransaction handles payee fallbacks, negative cashback, clipping, and defective inputs", async () => {
+  assert.equal(new YnabImportIdentityError().message, "Could not create stable import ID.");
+
+  const baseMovement = {
+    satispayMovementIdentifier: { _tag: "Unique", value: "tx-1" },
+    date: { _tag: "Valid", calendarDate: "2026-10-18", instantMs: Date.parse("2026-10-18") },
+    nominalAmount: { _tag: "Amount", cents: -500 },
+    reportedWalletAmount: { _tag: "Amount", cents: -500 },
+    mealVoucherAmount: { _tag: "Absent" },
+    flexBenefitAmount: { _tag: "Absent" },
+    walletBalance: { _tag: "Absent" },
+    satispayApproval: "approved",
+    kind: "other",
+    typeLabel: "Altro",
+    name: "",
+    description: "d".repeat(250),
+  };
+
+  // Fallback to typeLabel when name is empty; memo clipped to 200 chars
+  const withType = await Effect.runPromise(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: baseMovement,
+        walletAmount: -500,
+        amountMilliunits: -5000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(withType.payee, "Satispay — Altro");
+  assert.equal(withType.memo.length, 200);
+
+  // Fallback to "Satispay" when both name and typeLabel are empty; no memo property when empty
+  const bare = await Effect.runPromise(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: { ...baseMovement, typeLabel: "", description: "" },
+        walletAmount: -500,
+        amountMilliunits: -5000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(bare.payee, "Satispay");
+  assert.equal("memo" in bare, false);
+
+  // Positive cashback gets "Satispay Cashback", negative cashback keeps movement name, long payee clips to 80
+  const positiveCashback = await Effect.runPromise(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: { ...baseMovement, kind: "cashback", name: "Ignored" },
+        walletAmount: 300,
+        amountMilliunits: 3000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(positiveCashback.payee, "Satispay Cashback");
+
+  const negativeCashback = await Effect.runPromise(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: { ...baseMovement, kind: "cashback", name: "N".repeat(100) },
+        walletAmount: -300,
+        amountMilliunits: -3000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(negativeCashback.payee, "N".repeat(80));
+
+  // Missing unique identifier or invalid date dies as a defect
+  const badIdExit = await Effect.runPromiseExit(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: { ...baseMovement, satispayMovementIdentifier: { _tag: "Missing" } },
+        walletAmount: -500,
+        amountMilliunits: -5000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(badIdExit._tag, "Failure");
+  assert.equal(Cause.hasDies(badIdExit.cause), true);
+
+  const badDateExit = await Effect.runPromiseExit(
+    toYnabTransaction(
+      {
+        _tag: "ImportCandidate",
+        movement: { ...baseMovement, date: { _tag: "Invalid" } },
+        walletAmount: -500,
+        amountMilliunits: -5000,
+      },
+      "wallet",
+    ),
+  );
+  assert.equal(badDateExit._tag, "Failure");
+  assert.equal(Cause.hasDies(badDateExit.cause), true);
 });
