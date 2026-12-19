@@ -15,6 +15,18 @@ import strykerConfig from "../stryker.config.mjs";
 
 const HAS_GIT = spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
 
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_")) {
+      delete env[key];
+    }
+  }
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  return env;
+}
+
 test("selectCoreMutateFiles keeps only targeted pure-logic modules and excludes I/O, HTTP, main, and tests", () => {
   const selected = selectCoreMutateFiles([
     "src/main.ts",
@@ -93,13 +105,19 @@ test(
     const root = mkdtempSync(join(tmpdir(), "mutate-diff-git-"));
     const upstream = join(root, "upstream");
     const clone = join(root, "clone");
+    const gitEnv = cleanGitEnv();
     try {
       const git = (cwd, args) =>
-        execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
-          cwd,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        execFileSync(
+          "git",
+          ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args],
+          {
+            cwd,
+            env: gitEnv,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
 
       // Create an upstream repo on a single branch
       mkdirSync(join(upstream, "src", "domain"), { recursive: true });
@@ -138,7 +156,7 @@ test(
       // Fetch exact base commit into FETCH_HEAD and verify FETCH_HEAD resolution works cleanly
       git(clone, ["fetch", "--no-tags", "origin", baseSha]);
       const changedFromFetchHead = selectCoreMutateFiles(
-        getGitChangedFiles("FETCH_HEAD", { cwd: clone }),
+        getGitChangedFiles("FETCH_HEAD", { cwd: clone, env: gitEnv }),
       );
       assert.deepEqual(changedFromFetchHead, [
         "src/domain/primitives.ts",
@@ -148,7 +166,7 @@ test(
 
       // Unresolvable base ref must throw in a real git repo
       assert.throws(
-        () => getGitChangedFiles("nonexistent-base-ref-xyz", { cwd: clone }),
+        () => getGitChangedFiles("nonexistent-base-ref-xyz", { cwd: clone, env: gitEnv }),
         /not a resolvable git commit/,
       );
     } finally {
@@ -158,26 +176,29 @@ test(
 );
 
 test("CLI exits non-zero on unresolvable --base ref and invalid flags", { skip: !HAS_GIT }, () => {
+  const gitEnv = cleanGitEnv();
   const badRef = spawnSync(
     process.execPath,
     ["scripts/mutate-diff.mjs", "--base", "nonexistent-ref-xyz"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: gitEnv },
   );
   assert.notEqual(badRef.status, 0);
   assert.match(badRef.stderr, /not a resolvable git commit/);
 
   const badFlag = spawnSync(process.execPath, ["scripts/mutate-diff.mjs", "--unknown-flag"], {
     encoding: "utf8",
+    env: gitEnv,
   });
   assert.notEqual(badFlag.status, 0);
   assert.match(badFlag.stderr, /Unknown argument/);
 });
 
 test("CLI performs fast clean no-op when no targeted file is touched and supports --dry-run", () => {
+  const gitEnv = cleanGitEnv();
   const noop = spawnSync(
     process.execPath,
     ["scripts/mutate-diff.mjs", "--files", "README.md,src/main.ts,tests/domain.test.mjs"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: gitEnv },
   );
   assert.equal(noop.status, 0);
   assert.match(noop.stdout, /No targeted pure-logic modules touched.*skipping Stryker/);
@@ -191,7 +212,7 @@ test("CLI performs fast clean no-op when no targeted file is touched and support
       "--no-incremental",
       "--dry-run",
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: gitEnv },
   );
   assert.equal(dryRun.status, 0);
   assert.match(

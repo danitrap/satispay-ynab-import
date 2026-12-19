@@ -31,6 +31,7 @@ export function getGitChangedFiles(baseRef, options = {}) {
       execFileSync("git", args, {
         encoding: "utf8",
         ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.env ? { env: options.env } : {}),
       }));
   let resolvedCommit;
   try {
