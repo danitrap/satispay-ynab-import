@@ -24,10 +24,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: smoke-post-deploy
-  cancel-in-progress: true
-
 jobs:
   smoke:
     if: >-
@@ -38,9 +34,12 @@ jobs:
         github.event.check_run.name == 'Workers Builds: satispay-ynab-import' &&
         github.event.check_run.conclusion == 'success' &&
         github.event.check_run.check_suite.head_branch == 'main' &&
-        !contains(format('{0}', github.event.check_run.details_url), '/previews/') &&
+        contains(format('{0}', github.event.check_run.details_url), '/production/builds/') &&
         vars.SMOKE_BASE_URL != ''
       )
+    concurrency:
+      group: smoke-post-deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -51,6 +50,7 @@ jobs:
       - name: Run non-destructive post-deploy smoke test
         env:
           SMOKE_BASE_URL: ${{ inputs.base_url || vars.SMOKE_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          # Only inject Cloudflare Access credentials when targeting the repository's configured SMOKE_BASE_URL.
+          CF_ACCESS_CLIENT_ID: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_ID || '' }}
+          CF_ACCESS_CLIENT_SECRET: ${{ (github.event_name != 'workflow_dispatch' || inputs.base_url == '') && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
         run: npm run smoke:post-deploy

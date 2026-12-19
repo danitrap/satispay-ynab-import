@@ -72,63 +72,95 @@ export function joinSmokeUrl(baseUrl, path) {
   return `${normalizedBase}${normalizedPath}`;
 }
 
+function normalizeCfAccessCredentials(rawClientId, rawClientSecret, baseUrl) {
+  const cfAccessClientId = String(rawClientId ?? "").trim() || undefined;
+  const cfAccessClientSecret = String(rawClientSecret ?? "").trim() || undefined;
+  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
+    throw new Error(
+      "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must either both be set or both be omitted.",
+    );
+  }
+  if (cfAccessClientId && cfAccessClientSecret && new URL(baseUrl).protocol !== "https:") {
+    throw new Error("Cloudflare Access credentials require an https:// target URL.");
+  }
+  return cfAccessClientId && cfAccessClientSecret ? { cfAccessClientId, cfAccessClientSecret } : {};
+}
+
+function normalizeSmokeOptions(rawOptions) {
+  const baseUrl = normalizeBaseUrl(rawOptions.baseUrl);
+  const userAgent = String(rawOptions.userAgent ?? DEFAULT_USER_AGENT).trim();
+  if (!userAgent) {
+    throw new Error("User-Agent must be a non-empty string.");
+  }
+  const credentials = normalizeCfAccessCredentials(
+    rawOptions.cfAccessClientId,
+    rawOptions.cfAccessClientSecret,
+    baseUrl,
+  );
+  return {
+    baseUrl,
+    userAgent,
+    attempts: parsePositiveInt(rawOptions.attempts, "attempts", DEFAULT_ATTEMPTS),
+    delayMs: parseNonNegativeInt(rawOptions.delayMs, "delayMs", DEFAULT_DELAY_MS),
+    timeoutMs: parsePositiveInt(rawOptions.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
+    ...credentials,
+  };
+}
+
+function requireFlagValue(argv, index, flag) {
+  if (index + 1 >= argv.length) {
+    throw new Error(`Missing value for ${flag}.`);
+  }
+  return argv[index + 1];
+}
+
 export function parseSmokeOptions(argv = process.argv.slice(2), env = process.env) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === "--base-url" || token === "--url") {
-      args.baseUrl = argv[++i];
+      args.baseUrl = requireFlagValue(argv, i, token);
+      i++;
     } else if (token.startsWith("--base-url=")) {
       args.baseUrl = token.slice("--base-url=".length);
+    } else if (token.startsWith("--url=")) {
+      args.baseUrl = token.slice("--url=".length);
     } else if (token === "--user-agent") {
-      args.userAgent = argv[++i];
+      args.userAgent = requireFlagValue(argv, i, token);
+      i++;
     } else if (token.startsWith("--user-agent=")) {
       args.userAgent = token.slice("--user-agent=".length);
     } else if (token === "--attempts") {
-      args.attempts = argv[++i];
+      args.attempts = requireFlagValue(argv, i, token);
+      i++;
     } else if (token.startsWith("--attempts=")) {
       args.attempts = token.slice("--attempts=".length);
     } else if (token === "--delay-ms") {
-      args.delayMs = argv[++i];
+      args.delayMs = requireFlagValue(argv, i, token);
+      i++;
     } else if (token.startsWith("--delay-ms=")) {
       args.delayMs = token.slice("--delay-ms=".length);
     } else if (token === "--timeout-ms") {
-      args.timeoutMs = argv[++i];
+      args.timeoutMs = requireFlagValue(argv, i, token);
+      i++;
     } else if (token.startsWith("--timeout-ms=")) {
       args.timeoutMs = token.slice("--timeout-ms=".length);
-    } else if (!token.startsWith("-") && !args.baseUrl) {
+    } else if (!token.startsWith("-") && args.baseUrl === undefined) {
       args.baseUrl = token;
     } else {
       throw new Error(`Unknown argument: ${token}`);
     }
   }
 
-  const baseUrl = normalizeBaseUrl(args.baseUrl ?? env.SMOKE_BASE_URL ?? env.WORKER_URL);
-  const userAgent = String(args.userAgent ?? env.SMOKE_USER_AGENT ?? DEFAULT_USER_AGENT).trim();
-  if (!userAgent) {
-    throw new Error("User-Agent must be a non-empty string.");
-  }
-
-  const cfAccessClientId = env.CF_ACCESS_CLIENT_ID?.trim() || undefined;
-  const cfAccessClientSecret = env.CF_ACCESS_CLIENT_SECRET?.trim() || undefined;
-  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
-    throw new Error(
-      "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must either both be set or both be omitted.",
-    );
-  }
-
-  return {
-    baseUrl,
-    userAgent,
-    attempts: parsePositiveInt(args.attempts ?? env.SMOKE_ATTEMPTS, "attempts", DEFAULT_ATTEMPTS),
-    delayMs: parseNonNegativeInt(args.delayMs ?? env.SMOKE_DELAY_MS, "delayMs", DEFAULT_DELAY_MS),
-    timeoutMs: parsePositiveInt(
-      args.timeoutMs ?? env.SMOKE_TIMEOUT_MS,
-      "timeoutMs",
-      DEFAULT_TIMEOUT_MS,
-    ),
-    ...(cfAccessClientId && cfAccessClientSecret ? { cfAccessClientId, cfAccessClientSecret } : {}),
-  };
+  return normalizeSmokeOptions({
+    baseUrl: args.baseUrl ?? env.SMOKE_BASE_URL ?? env.WORKER_URL,
+    userAgent: args.userAgent ?? env.SMOKE_USER_AGENT ?? DEFAULT_USER_AGENT,
+    attempts: args.attempts ?? env.SMOKE_ATTEMPTS,
+    delayMs: args.delayMs ?? env.SMOKE_DELAY_MS,
+    timeoutMs: args.timeoutMs ?? env.SMOKE_TIMEOUT_MS,
+    cfAccessClientId: env.CF_ACCESS_CLIENT_ID,
+    cfAccessClientSecret: env.CF_ACCESS_CLIENT_SECRET,
+  });
 }
 
 export function buildSmokeHeaders(options) {
@@ -136,13 +168,20 @@ export function buildSmokeHeaders(options) {
   if (!userAgent) {
     throw new Error("User-Agent must be a non-empty string.");
   }
+  const cfAccessClientId = String(options.cfAccessClientId ?? "").trim() || undefined;
+  const cfAccessClientSecret = String(options.cfAccessClientSecret ?? "").trim() || undefined;
+  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
+    throw new Error(
+      "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must either both be set or both be omitted.",
+    );
+  }
   const headers = {
     "User-Agent": userAgent,
     Accept: "application/json",
   };
-  if (options.cfAccessClientId && options.cfAccessClientSecret) {
-    headers["CF-Access-Client-Id"] = options.cfAccessClientId;
-    headers["CF-Access-Client-Secret"] = options.cfAccessClientSecret;
+  if (cfAccessClientId && cfAccessClientSecret) {
+    headers["CF-Access-Client-Id"] = cfAccessClientId;
+    headers["CF-Access-Client-Secret"] = cfAccessClientSecret;
   }
   return headers;
 }
@@ -164,7 +203,9 @@ function validateHealthResponse(response, body) {
   if (nosniff !== "nosniff") {
     return `Expected X-Content-Type-Options: nosniff, got "${nosniff || "(missing)"}"`;
   }
-  if (!body || typeof body !== "object") return "Health response must be a JSON object";
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return "Health response must be a JSON object";
+  }
   if (body.ok !== true) return `Expected ok=true, got ${JSON.stringify(body.ok)}`;
   if (body.service !== "satispay-ynab-import") {
     return `Expected service="satispay-ynab-import", got ${JSON.stringify(body.service)}`;
@@ -184,7 +225,9 @@ function validateHealthResponse(response, body) {
 
 function validateErrorEnvelope(expectedError) {
   return (_response, body) => {
-    if (!body || typeof body !== "object") return "Error response must be a JSON object";
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return "Error response must be a JSON object";
+    }
     if (body.ok !== false) return `Expected ok=false, got ${JSON.stringify(body.ok)}`;
     if (body.error !== expectedError) {
       return `Expected error=${JSON.stringify(expectedError)}, got ${JSON.stringify(body.error)}`;
@@ -232,30 +275,46 @@ function isRetryableStatus(status) {
   return status >= 500 && status <= 599;
 }
 
-function describeStatusFailure(status, expectedStatus, response, text) {
+export function sanitizeRedirectLocation(location, baseUrl) {
+  const trimmed = String(location ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed, baseUrl);
+    if (parsed.origin && parsed.origin !== "null") {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    return parsed.pathname;
+  } catch {
+    return trimmed.replace(/[?#].*$/, "").replace(/^([a-zA-Z][a-zA-Z\d+\-.]*:\/\/)[^/@]*@/, "$1");
+  }
+}
+
+function describeStatusFailure(status, expectedStatus, response, text, baseUrl) {
   if (status === 403 && text.includes("1010")) {
     return "Cloudflare edge blocked request with HTTP 403 (error code: 1010); check User-Agent header";
   }
   if (status >= 300 && status < 400) {
-    const location = response.headers.get("location");
-    const target = location ? ` -> ${location.split("?")[0]}` : "";
+    const safeLocation = sanitizeRedirectLocation(response.headers.get("location"), baseUrl);
+    const target = safeLocation ? ` -> ${safeLocation}` : "";
     return `Expected HTTP ${expectedStatus}, got redirect HTTP ${status}${target} (redirect following is disabled)`;
   }
   return `Expected HTTP ${expectedStatus}, got HTTP ${status}`;
 }
 
-async function fetchWithTimeout(fetchFn, url, init, timeoutMs) {
+async function fetchTextWithTimeout(fetchFn, url, init, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
     timeoutMs,
   );
   try {
-    return await fetchFn(url, {
+    const response = await fetchFn(url, {
       ...init,
       redirect: "manual",
       signal: controller.signal,
     });
+    const rawText = await response.text();
+    return { response, rawText };
   } finally {
     clearTimeout(timer);
   }
@@ -271,17 +330,22 @@ async function executeCheck(check, options, deps) {
 
   for (let attempt = 1; attempt <= options.attempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(
+      const { response, rawText } = await fetchTextWithTimeout(
         deps.fetchFn,
         url,
         { method: check.method, headers },
         options.timeoutMs,
       );
       lastStatus = response.status;
-      const rawText = await response.text();
 
       if (response.status !== check.expectedStatus) {
-        lastError = describeStatusFailure(response.status, check.expectedStatus, response, rawText);
+        lastError = describeStatusFailure(
+          response.status,
+          check.expectedStatus,
+          response,
+          rawText,
+          options.baseUrl,
+        );
         if (isRetryableStatus(response.status) && attempt < options.attempts) {
           await deps.sleepFn(options.delayMs * 2 ** (attempt - 1));
           continue;
@@ -384,19 +448,7 @@ async function executeCheck(check, options, deps) {
 }
 
 export async function runPostDeploySmoke(rawOptions, deps = {}) {
-  const options = {
-    baseUrl: normalizeBaseUrl(rawOptions.baseUrl),
-    userAgent: String(rawOptions.userAgent ?? DEFAULT_USER_AGENT).trim(),
-    attempts: parsePositiveInt(rawOptions.attempts, "attempts", DEFAULT_ATTEMPTS),
-    delayMs: parseNonNegativeInt(rawOptions.delayMs, "delayMs", DEFAULT_DELAY_MS),
-    timeoutMs: parsePositiveInt(rawOptions.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
-    ...(rawOptions.cfAccessClientId && rawOptions.cfAccessClientSecret
-      ? {
-          cfAccessClientId: rawOptions.cfAccessClientId,
-          cfAccessClientSecret: rawOptions.cfAccessClientSecret,
-        }
-      : {}),
-  };
+  const options = normalizeSmokeOptions(rawOptions);
   // Validate headers early before issuing any request.
   buildSmokeHeaders(options);
 

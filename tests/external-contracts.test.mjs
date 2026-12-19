@@ -28,6 +28,9 @@ const ynabGolden = JSON.parse(
   readFileSync(new URL("./fixtures/contracts/ynab-api-golden.json", import.meta.url), "utf8"),
 );
 
+const YNAB_API_ORIGIN = "https://api.ynab.com";
+const YNAB_TOKEN = "synthetic-ynab-secret";
+
 const ALLOWED_YNAB_TX_KEYS = new Set([
   "account_id",
   "date",
@@ -43,6 +46,20 @@ const ALLOWED_YNAB_TX_KEYS = new Set([
 function arrayBuffer(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+}
+
+/** Verifies outbound YNAB API v1 request origin, path prefix, auth, Accept, and Content-Type headers. */
+function assertYnabOutboundRequest(url, init, expectedMethod, expectedPath) {
+  const parsed = new URL(url);
+  assert.equal(parsed.origin, YNAB_API_ORIGIN, `Unexpected YNAB origin: ${parsed.origin}`);
+  assert.equal(parsed.pathname, `/v1${expectedPath}`, `Unexpected YNAB path: ${parsed.pathname}`);
+  assert.equal(init.method, expectedMethod);
+  const headers = new Headers(init.headers);
+  assert.equal(headers.get("authorization"), `Bearer ${YNAB_TOKEN}`);
+  assert.equal(headers.get("accept"), "application/json");
+  if (expectedMethod === "POST") {
+    assert.match(headers.get("content-type") ?? "", /^application\/json\b/i);
+  }
 }
 
 /** Validates an outbound YNAB v1 POST /transactions payload against the external API contract. */
@@ -83,7 +100,7 @@ function makeEnv(overrides = {}) {
   return {
     UPLOAD_TOKEN: "synthetic-upload-secret",
     YNAB_IMPORT_FROM: CONTRACT_CUTOFF,
-    YNAB_TOKEN: "synthetic-ynab-secret",
+    YNAB_TOKEN,
     YNAB_PLAN_ID: ynabGolden.planId,
     YNAB_ACCOUNT_ID: ynabGolden.accountId,
     YNAB_WRITE_ENABLED: "true",
@@ -145,11 +162,18 @@ test("golden Satispay export matches expected preview, prepare, and YNAB wire pa
       init.method === "GET" &&
       pathname === `/v1/plans/${ynabGolden.planId}/accounts/${ynabGolden.accountId}`
     ) {
+      assertYnabOutboundRequest(
+        url,
+        init,
+        "GET",
+        `/plans/${ynabGolden.planId}/accounts/${ynabGolden.accountId}`,
+      );
       return Response.json(ynabGolden.getAccountResponse);
     }
     if (init.method === "POST" && pathname === `/v1/plans/${ynabGolden.planId}/transactions`) {
+      assertYnabOutboundRequest(url, init, "POST", `/plans/${ynabGolden.planId}/transactions`);
       const payload = JSON.parse(init.body);
-      capturedPosts.push({ headers: init.headers, payload });
+      capturedPosts.push({ headers: new Headers(init.headers), payload });
       assertYnabCreateTransactionsContract(payload);
       return Response.json(
         {
@@ -189,6 +213,55 @@ test("golden Satispay export matches expected preview, prepare, and YNAB wire pa
   }
 });
 
+test("GET /ynab/accounts discovers active Satispay accounts from golden YNAB API responses with strict outbound headers", async () => {
+  const secondPlanId = ynabGolden.getPlansResponse.data.plans[1].id;
+  const calledPaths = [];
+  const response = await callWorker("/ynab/accounts", null, async (url, init) => {
+    const pathname = new URL(url).pathname;
+    calledPaths.push(pathname);
+    if (pathname === "/v1/plans") {
+      assertYnabOutboundRequest(url, init, "GET", "/plans");
+      return Response.json(ynabGolden.getPlansResponse);
+    }
+    if (pathname === `/v1/plans/${ynabGolden.planId}/accounts`) {
+      assertYnabOutboundRequest(url, init, "GET", `/plans/${ynabGolden.planId}/accounts`);
+      return Response.json(ynabGolden.getAccountsResponse);
+    }
+    if (pathname === `/v1/plans/${secondPlanId}/accounts`) {
+      assertYnabOutboundRequest(url, init, "GET", `/plans/${secondPlanId}/accounts`);
+      return Response.json({ data: { accounts: [] } });
+    }
+    throw new Error(`Unexpected YNAB request: ${init.method} ${url}`);
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(calledPaths, [
+    "/v1/plans",
+    `/v1/plans/${ynabGolden.planId}/accounts`,
+    `/v1/plans/${secondPlanId}/accounts`,
+  ]);
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    truncated: false,
+    matches: [
+      {
+        planId: ynabGolden.planId,
+        planName: "Synthetic Household Plan",
+        accountId: ynabGolden.accountId,
+        accountName: "Satispay Cash Wallet",
+        onBudget: true,
+      },
+      {
+        planId: ynabGolden.planId,
+        planName: "Synthetic Household Plan",
+        accountId: "00000000-0000-4000-8000-000000000204",
+        accountName: "Satispay Tracking",
+        onBudget: false,
+      },
+    ],
+  });
+});
+
 test("golden YNAB API v1 read and batch import responses decode with extra fields preserved safely", async () => {
   const seenRequests = [];
   const fetchFn = async (url, init) => {
@@ -199,21 +272,30 @@ test("golden YNAB API v1 read and batch import responses decode with extra field
       body: init.body ? JSON.parse(init.body) : null,
     });
     if (init.method === "GET" && parsedUrl.pathname === "/v1/plans") {
+      assertYnabOutboundRequest(url, init, "GET", "/plans");
       return Response.json(ynabGolden.getPlansResponse);
     }
     if (init.method === "GET" && parsedUrl.pathname === `/v1/plans/${ynabGolden.planId}/accounts`) {
+      assertYnabOutboundRequest(url, init, "GET", `/plans/${ynabGolden.planId}/accounts`);
       return Response.json(ynabGolden.getAccountsResponse);
     }
     if (
       init.method === "GET" &&
       parsedUrl.pathname === `/v1/plans/${ynabGolden.planId}/accounts/${ynabGolden.accountId}`
     ) {
+      assertYnabOutboundRequest(
+        url,
+        init,
+        "GET",
+        `/plans/${ynabGolden.planId}/accounts/${ynabGolden.accountId}`,
+      );
       return Response.json(ynabGolden.getAccountResponse);
     }
     if (
       init.method === "POST" &&
       parsedUrl.pathname === `/v1/plans/${ynabGolden.planId}/transactions`
     ) {
+      assertYnabOutboundRequest(url, init, "POST", `/plans/${ynabGolden.planId}/transactions`);
       assertYnabCreateTransactionsContract(JSON.parse(init.body));
       const callIndex = seenRequests.filter((entry) => entry.method === "POST").length;
       return Response.json(
@@ -282,6 +364,53 @@ test("golden YNAB API v1 read and batch import responses decode with extra field
   // Outbound serialized JSON matches golden request payload byte-for-key.
   const firstPost = seenRequests.find((entry) => entry.method === "POST");
   assert.deepEqual(firstPost.body, ynabGolden.createTransactionsRequest);
+});
+
+test("golden YNAB error envelopes (401 and 429) map cleanly without retrying or leaking upstream detail", async () => {
+  const errorCases = [
+    { status: 401, payload: ynabGolden.errorResponses.unauthorized },
+    { status: 429, payload: ynabGolden.errorResponses.rateLimited },
+  ];
+
+  for (const scenario of errorCases) {
+    let readCalls = 0;
+    const readRes = await callWorker("/ynab/accounts", null, async (url, init) => {
+      assertYnabOutboundRequest(url, init, "GET", "/plans");
+      readCalls++;
+      return Response.json(scenario.payload, { status: scenario.status });
+    });
+    assert.equal(readCalls, 1, `GET /plans must not retry HTTP ${scenario.status}`);
+    assert.equal(readRes.status, 502);
+    const readBody = await readRes.json();
+    assert.equal(readBody.ok, false);
+    assert.match(readBody.error, new RegExp(`HTTP ${scenario.status}`));
+    assert.equal(JSON.stringify(readBody).includes(scenario.payload.error.detail), false);
+
+    let postCalls = 0;
+    const importRes = await callWorker("/import", goldenWorkbook, async (url, init) => {
+      if (init.method === "GET") {
+        assertYnabOutboundRequest(
+          url,
+          init,
+          "GET",
+          `/plans/${ynabGolden.planId}/accounts/${ynabGolden.accountId}`,
+        );
+        return Response.json(ynabGolden.getAccountResponse);
+      }
+      assertYnabOutboundRequest(url, init, "POST", `/plans/${ynabGolden.planId}/transactions`);
+      postCalls++;
+      return Response.json(scenario.payload, { status: scenario.status });
+    });
+    assert.equal(postCalls, 1, `POST /transactions must not retry HTTP ${scenario.status}`);
+    assert.equal(importRes.status, 502);
+    const importBody = await importRes.json();
+    assert.equal(importBody.ok, false);
+    assert.equal(importBody.mode, "import-failed");
+    assert.equal(importBody.failed, 8);
+    assert.equal(importBody.uncertain, 0);
+    assert.match(importBody.error, new RegExp(`HTTP ${scenario.status}`));
+    assert.equal(JSON.stringify(importBody).includes(scenario.payload.error.detail), false);
+  }
 });
 
 test("Satispay export contract drift is detected on renamed headers or changed status/type labels", async () => {
