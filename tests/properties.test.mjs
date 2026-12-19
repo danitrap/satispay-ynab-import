@@ -291,15 +291,17 @@ test("PBT: YnabAccountIdSchema and YnabPlanIdSchema Arbitraries produce trimmed 
 
 test("PBT: appConfigLayer never leaks rejected secrets in ConfigurationError diagnostics", async () => {
   const arb = Arbitrary.all({
-    secretCore: shortTokenArb(4, 24),
+    secretSuffix: shortTokenArb(4, 24),
     padLeft: boolArb,
     which: Arbitrary.schema(Schema.Literals(["token", "uploadToken"])),
   });
 
   await checkProperty(
     arb,
-    ({ secretCore, padLeft, which }) =>
+    ({ secretSuffix, padLeft, which }) =>
       Effect.gen(function* () {
+        // Unique synthetic prefix prevents accidental substring collisions with static error text.
+        const secretCore = `pbt_secret_${secretSuffix}`;
         const invalidSecret = padLeft ? ` ${secretCore}` : `${secretCore} `;
         const env =
           which === "token"
@@ -1318,8 +1320,13 @@ const validSatispayAccount = {
 };
 
 test("PBT: importPrepared enforces deterministic ordering, batching <= 500, single-attempt failure stop, and outcome conservation", async () => {
+  // Small shared-date pool forces frequent same-date tie-breaking on satispayId.
+  const sharedDateArb = Arbitrary.schema(
+    Schema.Literals(["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]),
+  );
   const itemArb = Arbitrary.all({
-    date: validDateArb,
+    date: sharedDateArb,
+    idPrefix: shortTokenArb(1, 6),
     cents: intBetween(-50_000, 50_000).pipe(Arbitrary.filter((c) => c !== 0)),
   });
 
@@ -1327,7 +1334,7 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
     Schema.Literals(["none", "http_400", "http_503", "network", "timeout"]),
   );
 
-  // Small/medium runs verifying ordering invariance, conservation, and failure classification.
+  // Small/medium runs verifying (date, satispayId) ordering, single-attempt execution, conservation, and failure classification.
   await checkProperty(
     Arbitrary.all({
       items: Arbitrary.array(itemArb, { minLength: 0, maxLength: 14 }),
@@ -1337,7 +1344,11 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
     ({ items, dupRatioPct, failureMode }) =>
       Effect.gen(function* () {
         const candidates = items.map((item, i) =>
-          makeCandidateMovement(`mov-${String(i).padStart(3, "0")}`, item.date, item.cents),
+          makeCandidateMovement(
+            `${item.idPrefix}-${String(i).padStart(3, "0")}`,
+            item.date,
+            item.cents,
+          ),
         );
         const reversed = [...candidates].reverse();
 
@@ -1347,27 +1358,29 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
             const gatewayLayer = Layer.succeed(YnabGateway, {
               listAccounts: () => Effect.succeed([validSatispayAccount]),
               readAccount: () => Effect.succeed(validSatispayAccount),
-              createImportBatch: ({ transactions }) => {
-                batches.push(transactions);
-                if (failMode !== "none") {
-                  const reason =
-                    failMode === "http_400"
-                      ? { _tag: "Http", status: 400 }
-                      : failMode === "http_503"
-                        ? { _tag: "Http", status: 503 }
-                        : failMode === "network"
-                          ? { _tag: "Network" }
-                          : { _tag: "Timeout" };
-                  return Effect.fail(
-                    new YnabGatewayError({ operation: "createImportBatch", reason }),
-                  );
-                }
-                const dupCount = Math.floor((transactions.length * dupRatioPct) / 100);
-                return Effect.succeed({
-                  transactionIds: transactions.slice(dupCount).map((_, idx) => `tx-${idx}`),
-                  duplicateImportIds: transactions.slice(0, dupCount).map((t) => t.importId),
-                });
-              },
+              createImportBatch: ({ transactions }) =>
+                // Count each actual Effect execution so retries cannot go undetected.
+                Effect.suspend(() => {
+                  batches.push(transactions);
+                  if (failMode !== "none") {
+                    const reason =
+                      failMode === "http_400"
+                        ? { _tag: "Http", status: 400 }
+                        : failMode === "http_503"
+                          ? { _tag: "Http", status: 503 }
+                          : failMode === "network"
+                            ? { _tag: "Network" }
+                            : { _tag: "Timeout" };
+                    return Effect.fail(
+                      new YnabGatewayError({ operation: "createImportBatch", reason }),
+                    );
+                  }
+                  const dupCount = Math.floor((transactions.length * dupRatioPct) / 100);
+                  return Effect.succeed({
+                    transactionIds: transactions.slice(dupCount).map((_, idx) => `tx-${idx}`),
+                    duplicateImportIds: transactions.slice(0, dupCount).map((t) => t.importId),
+                  });
+                }),
             });
 
             const result = yield* importPrepared(makePreparedFromCandidates(list)).pipe(
@@ -1393,10 +1406,27 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
           );
         }
 
-        // Verify submitted order matches sorted (date, satispayId).
+        // Single-attempt policy: total <= 14 fits in one batch and must never be retried.
+        if (forward.batches.length !== 1) return false;
+
+        // Verify exact ascending (date, satispayId) ordering including same-date ID tie-breaks.
+        const expectedSorted = [...candidates].sort((left, right) => {
+          const leftDate = left.movement.date.calendarDate;
+          const rightDate = right.movement.date.calendarDate;
+          const leftId = left.movement.satispayMovementIdentifier.value;
+          const rightId = right.movement.satispayMovementIdentifier.value;
+          return leftDate.localeCompare(rightDate) || leftId.localeCompare(rightId);
+        });
+        const expectedImportIds = yield* Effect.forEach(
+          expectedSorted,
+          (candidate) => importIdentity(candidate.movement.satispayMovementIdentifier.value),
+          { concurrency: 4 },
+        );
         const submittedFlat = forward.batches.flat();
-        for (let i = 1; i < submittedFlat.length; i++) {
-          if (submittedFlat[i - 1].date > submittedFlat[i].date) return false;
+        if (submittedFlat.length !== expectedImportIds.length) return false;
+        for (let i = 0; i < submittedFlat.length; i++) {
+          if (submittedFlat[i].importId !== expectedImportIds[i]) return false;
+          if (submittedFlat[i].date !== expectedSorted[i].movement.date.calendarDate) return false;
         }
 
         if (failureMode === "none") {
@@ -1439,11 +1469,11 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
     { runs: 60, seed: 403 },
   );
 
-  // Multi-batch boundary check (> 500 candidates): verifies 500-cap and stop-on-first-failure.
+  // Multi-batch boundary check (> 500 candidates): verifies 500-cap, exact slice import_ids, and single-attempt stop-on-first-failure.
   await checkProperty(
     Arbitrary.all({
       count: Arbitrary.schema(Schema.Literals([500, 501, 1000, 1001, 1050])),
-      failAtBatch: intBetween(0, 2),
+      failAtBatch: intBetween(0, 3),
       isRejected: boolArb,
     }),
     ({ count, failAtBatch, isRejected }) =>
@@ -1451,24 +1481,33 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
         const candidates = Array.from({ length: count }, (_, i) =>
           makeCandidateMovement(`mb-${String(i).padStart(4, "0")}`, "2026-10-01", -100 - i),
         );
-        const batchSizes = [];
+        const expectedImportIds = yield* Effect.forEach(
+          candidates,
+          (candidate) => importIdentity(candidate.movement.satispayMovementIdentifier.value),
+          { concurrency: 8 },
+        );
+        const sentBatches = [];
         const gatewayLayer = Layer.succeed(YnabGateway, {
           listAccounts: () => Effect.succeed([validSatispayAccount]),
           readAccount: () => Effect.succeed(validSatispayAccount),
-          createImportBatch: ({ transactions }) => {
-            const batchIndex = batchSizes.length;
-            batchSizes.push(transactions.length);
-            if (batchIndex === failAtBatch) {
-              const reason = isRejected
-                ? { _tag: "Http", status: 422 }
-                : { _tag: "Http", status: 502 };
-              return Effect.fail(new YnabGatewayError({ operation: "createImportBatch", reason }));
-            }
-            return Effect.succeed({
-              transactionIds: transactions.map((_, idx) => `t-${batchIndex}-${idx}`),
-              duplicateImportIds: [],
-            });
-          },
+          createImportBatch: ({ transactions }) =>
+            // Suspend so each Effect execution (including any retry) is recorded.
+            Effect.suspend(() => {
+              const batchIndex = sentBatches.length;
+              sentBatches.push(transactions.map((t) => t.importId));
+              if (batchIndex >= failAtBatch) {
+                const reason = isRejected
+                  ? { _tag: "Http", status: 422 }
+                  : { _tag: "Http", status: 502 };
+                return Effect.fail(
+                  new YnabGatewayError({ operation: "createImportBatch", reason }),
+                );
+              }
+              return Effect.succeed({
+                transactionIds: transactions.map((_, idx) => `t-${batchIndex}-${idx}`),
+                duplicateImportIds: [],
+              });
+            }),
         });
 
         const totalBatches = Math.ceil(count / 500);
@@ -1477,22 +1516,26 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
           Effect.result,
         );
 
-        // Every attempted batch must be in [1, 500].
-        if (batchSizes.some((size) => size < 1 || size > 500)) return false;
+        // Every attempted batch must be in [1, 500] and match the exact expected slice of import_ids.
+        const expectedBatchCount = failAtBatch >= totalBatches ? totalBatches : failAtBatch + 1;
+        if (sentBatches.length !== expectedBatchCount) return false;
+        for (let b = 0; b < sentBatches.length; b++) {
+          const slice = sentBatches[b];
+          if (slice.length < 1 || slice.length > 500) return false;
+          const expectedSlice = expectedImportIds.slice(b * 500, b * 500 + 500);
+          if (slice.length !== expectedSlice.length) return false;
+          for (let i = 0; i < slice.length; i++) {
+            if (slice[i] !== expectedSlice[i]) return false;
+          }
+        }
 
         if (failAtBatch >= totalBatches) {
           if (res._tag !== "Success") return false;
-          return (
-            batchSizes.length === totalBatches &&
-            res.success.confirmed === count &&
-            res.success.unattempted === 0
-          );
+          return res.success.confirmed === count && res.success.unattempted === 0;
         }
 
         if (res._tag !== "Failure" || res.failure._tag !== "ImportBatchError") return false;
         const { outcome } = res.failure;
-        // Must stop immediately on failAtBatch and never attempt later batches.
-        if (batchSizes.length !== failAtBatch + 1) return false;
         if (
           outcome.confirmed + outcome.uncertain + outcome.failed + outcome.unattempted !==
           count
@@ -1500,7 +1543,7 @@ test("PBT: importPrepared enforces deterministic ordering, batching <= 500, sing
           return false;
         }
         const expectedConfirmed = failAtBatch * 500;
-        const failedSize = batchSizes[failAtBatch];
+        const failedSize = sentBatches[failAtBatch].length;
         if (outcome.confirmed !== expectedConfirmed) return false;
         if (isRejected) {
           return outcome.failed === failedSize && outcome.uncertain === 0;
@@ -1536,19 +1579,20 @@ test("PBT: re-importing the same or overlapping prepared import is strictly idem
         const statefulGateway = Layer.succeed(YnabGateway, {
           listAccounts: () => Effect.succeed([validSatispayAccount]),
           readAccount: () => Effect.succeed(validSatispayAccount),
-          createImportBatch: ({ transactions }) => {
-            const createdIds = [];
-            const duplicateImportIds = [];
-            for (const tx of transactions) {
-              if (storedByImportId.has(tx.importId)) {
-                duplicateImportIds.push(tx.importId);
-              } else {
-                storedByImportId.set(tx.importId, tx);
-                createdIds.push(`ynab-${storedByImportId.size}`);
+          createImportBatch: ({ transactions }) =>
+            Effect.suspend(() => {
+              const createdIds = [];
+              const duplicateImportIds = [];
+              for (const tx of transactions) {
+                if (storedByImportId.has(tx.importId)) {
+                  duplicateImportIds.push(tx.importId);
+                } else {
+                  storedByImportId.set(tx.importId, tx);
+                  createdIds.push(`ynab-${storedByImportId.size}`);
+                }
               }
-            }
-            return Effect.succeed({ transactionIds: createdIds, duplicateImportIds });
-          },
+              return Effect.succeed({ transactionIds: createdIds, duplicateImportIds });
+            }),
         });
         const layer = Layer.merge(appConfigLayer(validImportEnv), statefulGateway);
 
