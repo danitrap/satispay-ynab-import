@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { summarizeSheet } from "../src/infrastructure/satispay-export-reader.ts";
+import { WorksheetInputError } from "../src/infrastructure/worksheet-input.ts";
 
 const columns = [
   "Data",
@@ -58,4 +59,105 @@ test("reports numeric Excel identifiers as an identity risk", () => {
   assert.equal(s.analysis.identifiers.numericCells, 2);
   assert.equal(s.analysis.identifiers.missing, 1);
   assert.equal(s.analysis.identifiers.duplicateRows, 1);
+});
+
+test("summarizeSheet reports full amountStats, dateCellTypes, category caps, sorting, and error guards", () => {
+  assert.throws(
+    () => summarizeSheet([[], [null, "   "]]),
+    (error) => error instanceof WorksheetInputError && error.reason === "EmptyWorksheet",
+  );
+  assert.throws(
+    () => summarizeSheet([["OnlyOne"]]),
+    (error) => error instanceof WorksheetInputError && error.reason === "InsufficientColumns",
+  );
+
+  // Leading empty row skipped, padded/case-insensitive column headers, null header fallback
+  const exact80 = "A".repeat(80);
+  const over80 = "B".repeat(81);
+  const s = summarizeSheet([
+    [null, ""],
+    ["  tipo ", " STATO ", " Data ", " Importo ", null, " ID "],
+    ["  Pagamento  ", "Approvato", new Date("2026-10-16T00:00:00Z"), 10, "x", "  id-1  "],
+    ["Pagamento", "Approvato", 45000, "-5,50", "x", "id-1"],
+    ["Ricarica", null, "2026-10-17", 0, "x", "id-2"],
+    [exact80, "   ", null, new Date("2026-10-18T00:00:00Z"), "x", "id-3"],
+    [over80, "In attesa", "", true, "x", ""],
+    ["", "In attesa", "   ", "   ", "x", null],
+  ]);
+
+  assert.deepEqual(s.columns, ["  tipo ", " STATO ", " Data ", " Importo ", "Column 5", " ID "]);
+  assert.equal(s.rowCount, 6);
+  // Sorted descending by count, whitespace trimmed, exact 80 kept, >80 collapsed, blanks as "(vuoto)"
+  assert.equal(s.analysis.types.counts[0].value, "Pagamento");
+  assert.equal(s.analysis.types.counts[0].count, 2);
+  assert.ok(s.analysis.types.counts.some((entry) => entry.value === exact80 && entry.count === 1));
+  assert.ok(
+    s.analysis.types.counts.some((entry) => entry.value === "(valore lungo)" && entry.count === 1),
+  );
+  assert.ok(
+    s.analysis.types.counts.some((entry) => entry.value === "(vuoto)" && entry.count === 1),
+  );
+  assert.equal(s.analysis.statuses.counts[0].value, "Approvato");
+  assert.ok(
+    s.analysis.statuses.counts.some((entry) => entry.value === "(vuoto)" && entry.count === 2),
+  );
+
+  assert.deepEqual(s.analysis.identifiers, {
+    columnFound: true,
+    present: 4,
+    missing: 2,
+    distinct: 3,
+    duplicateRows: 1,
+    numericCells: 0,
+  });
+  assert.deepEqual(s.analysis.dateCellTypes, {
+    date: 1,
+    number: 1,
+    text: 3,
+    empty: 3,
+  });
+  assert.deepEqual(Object.keys(s.analysis.monetaryColumns), ["Importo"]);
+  assert.deepEqual(s.analysis.monetaryColumns.Importo, {
+    populated: 5,
+    positive: 1,
+    negative: 1,
+    zero: 1,
+    unparseable: 2,
+    numberCells: 2,
+    textCells: 1,
+  });
+
+  // Missing Tipo, Stato, ID, and Data columns return null / empty diagnostics cleanly
+  const minimal = summarizeSheet([
+    ["Nome", "Descrizione"],
+    ["Shop", "Coffee"],
+  ]);
+  assert.equal(minimal.analysis.types, null);
+  assert.equal(minimal.analysis.statuses, null);
+  assert.deepEqual(minimal.analysis.identifiers, {
+    columnFound: false,
+    present: 0,
+    missing: 1,
+    distinct: 0,
+    duplicateRows: 0,
+    numericCells: 0,
+  });
+  assert.deepEqual(minimal.analysis.monetaryColumns, {});
+
+  // ID at column index 0 works and >30 distinct categories hides counts (30 exact stays visible)
+  const thirtyRows = [
+    ["ID", "Tipo"],
+    ...Array.from({ length: 30 }, (_, i) => [`id-${i}`, `type-${i}`]),
+  ];
+  const atCap = summarizeSheet(thirtyRows);
+  assert.equal(atCap.analysis.identifiers.columnFound, true);
+  assert.equal(atCap.analysis.identifiers.present, 30);
+  assert.equal(atCap.analysis.types.uniqueValues, 30);
+  assert.equal(atCap.analysis.types.counts.length, 30);
+  assert.equal("warning" in atCap.analysis.types, false);
+
+  const overCap = summarizeSheet([...thirtyRows, ["id-30", "type-30"]]);
+  assert.equal(overCap.analysis.types.uniqueValues, 31);
+  assert.deepEqual(overCap.analysis.types.counts, []);
+  assert.equal(overCap.analysis.types.warning, "Too many distinct values; categories hidden");
 });

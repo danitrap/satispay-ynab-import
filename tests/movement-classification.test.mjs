@@ -531,4 +531,425 @@ test("wallet totals overflow as data when included amounts cannot become milliun
   assert.equal(find(classification, "a")._tag, "ImportCandidate");
   assert.equal(find(classification, "b")._tag, "ImportCandidate");
   assert.equal(classification.totals._tag, "Overflow");
+
+  // Outflow overflow also reports Overflow (including safe-integer sum overflow)
+  const outflowOverflow = classify([
+    movement({ id: "o1", kind: "other", nominal: -5e14, wallet: -5e14 }),
+    movement({ id: "o2", kind: "other", nominal: -5e14, wallet: -5e14 }),
+  ]);
+  assert.equal(outflowOverflow.totals._tag, "Overflow");
+
+  const safeIntInflowOverflow = classify([
+    movement({ id: "s1", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s2", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s3", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s4", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s5", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s6", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s7", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s8", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s9", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s10", kind: "other", nominal: 9e14, wallet: 9e14 }),
+    movement({ id: "s11", kind: "other", nominal: 9e14, wallet: 9e14 }),
+  ]);
+  assert.equal(safeIntInflowOverflow.totals._tag, "Overflow");
+});
+
+test("merchant refund matching normalizes merchant names, rejects invalid/unapproved purchases, and handles split/funding edge cases", () => {
+  // Merchant key normalizes case, internal spaces, and outer whitespace
+  const normalized = classify([
+    movement({
+      id: "r1",
+      day: 28,
+      kind: "merchantRefund",
+      nominal: 1000,
+      wallet: 1000,
+      name: "  CAFFÈ   ROMA  ",
+    }),
+    movement({
+      id: "p1",
+      day: 20,
+      nominal: -1000,
+      wallet: -300,
+      mealVoucherAmount: amount(-700),
+      name: "caffè roma",
+    }),
+  ]);
+  assert.equal(find(normalized, "r1")._tag, "ImportCandidate");
+  assert.equal(find(normalized, "r1").walletAmount, 300);
+  assert.equal(normalized.refundsAdjusted, 1);
+
+  // Empty merchant name on purchase/refund never matches
+  const emptyName = classify([
+    movement({
+      id: "r-empty",
+      day: 28,
+      kind: "merchantRefund",
+      nominal: 500,
+      wallet: 500,
+      name: "   ",
+    }),
+    movement({ id: "p-empty", day: 20, nominal: -500, wallet: -500, name: "" }),
+  ]);
+  assert.equal(find(emptyName, "r-empty")._tag, "ProvisionalTransaction");
+  assert.equal(find(emptyName, "r-empty").reason, "refund_purchase_not_in_export");
+
+  // Unapproved, zero/positive nominal, or invalid-date purchases are excluded from refund index
+  const ignoredPurchases = classify([
+    movement({ id: "r-none", day: 28, kind: "merchantRefund", nominal: 500, wallet: 500 }),
+    movement({
+      id: "p-unapproved",
+      day: 20,
+      satispayApproval: "notApproved",
+      nominal: -500,
+      wallet: -500,
+    }),
+    movement({ id: "p-zero", day: 20, nominal: 0, wallet: 0 }),
+    movement({ id: "p-pos", day: 20, nominal: 500, wallet: 500 }),
+    movement({ id: "p-baddate", day: 20, date: { _tag: "Invalid" }, nominal: -500, wallet: -500 }),
+  ]);
+  assert.equal(find(ignoredPurchases, "r-none")._tag, "ProvisionalTransaction");
+  assert.equal(find(ignoredPurchases, "r-none").reason, "refund_purchase_not_in_export");
+
+  // Unreadable benefit, positive walletSpent on purchase, or benefit overflow -> funding mismatch
+  for (const badPurchase of [
+    movement({
+      id: "p",
+      day: 20,
+      nominal: -1000,
+      wallet: -400,
+      mealVoucherAmount: { _tag: "Unreadable" },
+    }),
+    movement({ id: "p", day: 20, nominal: -1000, wallet: 200, mealVoucherAmount: amount(-1200) }),
+    movement({
+      id: "p",
+      day: 20,
+      nominal: -1000,
+      wallet: -1000,
+      mealVoucherAmount: amount(Number.MAX_SAFE_INTEGER),
+      flexBenefitAmount: amount(1),
+    }),
+  ]) {
+    const res = classify([
+      movement({ id: "r", day: 28, kind: "merchantRefund", nominal: 1000, wallet: 1000 }),
+      badPurchase,
+    ]);
+    assert.equal(find(res, "r")._tag, "ProvisionalTransaction");
+    assert.equal(find(res, "r").reason, "refund_purchase_funding_mismatch");
+  }
+
+  // Partial refund on inconsistent-funding purchase vs refund exceeding remaining nominal
+  const partialInconsistent = classify([
+    movement({ id: "r-part", day: 28, kind: "merchantRefund", nominal: 500, wallet: 500 }),
+    movement({
+      id: "p-inc",
+      day: 20,
+      nominal: -1000,
+      wallet: -400,
+      mealVoucherAmount: amount(-300),
+    }),
+  ]);
+  assert.equal(find(partialInconsistent, "r-part")._tag, "ProvisionalTransaction");
+  assert.equal(find(partialInconsistent, "r-part").reason, "refund_purchase_funding_mismatch");
+
+  const overInconsistent = classify([
+    movement({ id: "r-over", day: 28, kind: "merchantRefund", nominal: 1200, wallet: 1200 }),
+    movement({
+      id: "p-inc",
+      day: 20,
+      nominal: -1000,
+      wallet: -400,
+      mealVoucherAmount: amount(-300),
+    }),
+  ]);
+  assert.equal(find(overInconsistent, "r-over")._tag, "ProvisionalTransaction");
+  assert.equal(find(overInconsistent, "r-over").reason, "refund_exceeds_remaining_amount");
+
+  // Partial refund on benefit-only purchase restores 0 wallet -> skipped zero_availability_movement
+  const benefitPartial = classify([
+    movement({ id: "r-ben", day: 28, kind: "merchantRefund", nominal: 400, wallet: 400 }),
+    movement({
+      id: "p-ben",
+      day: 20,
+      nominal: -1000,
+      reportedWalletAmount: absent,
+      mealVoucherAmount: amount(-1000),
+    }),
+  ]);
+  assert.equal(find(benefitPartial, "r-ben")._tag, "SkippedMovement");
+  assert.equal(find(benefitPartial, "r-ben").reason, "zero_availability_movement");
+  assert.equal(benefitPartial.refundsAdjusted, 1);
+
+  // Out-of-order purchases in input are sorted chronologically before binary-search windowing
+  const unsortedPurchases = classify([
+    movement({ id: "r-win", day: 28, kind: "merchantRefund", nominal: 700, wallet: 700 }),
+    movement({ id: "p-later", day: 29, nominal: -700, wallet: -700 }),
+    movement({
+      id: "p-early",
+      day: 10,
+      nominal: -700,
+      wallet: -200,
+      mealVoucherAmount: amount(-500),
+    }),
+  ]);
+  assert.equal(find(unsortedPurchases, "r-win")._tag, "ImportCandidate");
+  assert.equal(find(unsortedPurchases, "r-win").walletAmount, 200);
+});
+
+test("refund edge cases: equal timestamps, invalid refund amounts/details, unapproved refunds, and cutoff with invalid dates", () => {
+  // Equal-timestamp refunds process later row first (reverse-chronological order):
+  // Purchase is wallet-only 1000. Two refunds at exact same instant: row 0 (600) and row 1 (600).
+  // Row 1 is earlier in time -> consumes 600 (succeeds); row 0 sees only 400 remaining -> exceeds remaining!
+  const sameTime = classify([
+    movement({
+      id: "r-later-row0",
+      day: 28,
+      hour: 12,
+      kind: "merchantRefund",
+      nominal: 600,
+      wallet: 600,
+    }),
+    movement({
+      id: "r-earlier-row1",
+      day: 28,
+      hour: 12,
+      kind: "merchantRefund",
+      nominal: 600,
+      wallet: 600,
+    }),
+    movement({ id: "p-base", day: 20, nominal: -1000, wallet: -1000 }),
+  ]);
+  assert.equal(find(sameTime, "r-earlier-row1")._tag, "ImportCandidate");
+  assert.equal(find(sameTime, "r-earlier-row1").walletAmount, 600);
+  assert.equal(find(sameTime, "r-later-row0")._tag, "ProvisionalTransaction");
+  assert.equal(find(sameTime, "r-later-row0").reason, "refund_exceeds_remaining_amount");
+
+  // Approved refund with zero or negative reportedWalletAmount -> invalid_refund_amount
+  const badRefundWallet = classify([
+    movement({ id: "r-zero-w", day: 28, kind: "merchantRefund", nominal: 500, wallet: 0 }),
+    movement({ id: "r-neg-w", day: 27, kind: "merchantRefund", nominal: 500, wallet: -100 }),
+    movement({ id: "r-zero-nom", day: 26, kind: "merchantRefund", nominal: 0, wallet: 500 }),
+    movement({
+      id: "r-bad-date",
+      day: 25,
+      date: { _tag: "Invalid" },
+      kind: "merchantRefund",
+      nominal: 500,
+      wallet: 500,
+    }),
+  ]);
+  assert.equal(find(badRefundWallet, "r-zero-w")._tag, "RejectedMovement");
+  assert.equal(find(badRefundWallet, "r-zero-w").reason, "invalid_refund_amount");
+  assert.equal(find(badRefundWallet, "r-neg-w")._tag, "RejectedMovement");
+  assert.equal(find(badRefundWallet, "r-neg-w").reason, "invalid_refund_amount");
+  assert.equal(find(badRefundWallet, "r-zero-nom")._tag, "ProvisionalTransaction");
+  assert.equal(find(badRefundWallet, "r-zero-nom").reason, "invalid_refund_details");
+  assert.equal(find(badRefundWallet, "r-bad-date")._tag, "RejectedMovement");
+  assert.equal(find(badRefundWallet, "r-bad-date").reason, "invalid_date");
+  assert.equal(badRefundWallet.refundsUnresolved, 4);
+
+  // Unapproved refund with non-zero wallet makes balanceCheck unavailable, while zero-wallet unapproved refund does not
+  const unapprovedNonZero = classify(
+    [
+      movement({
+        id: "top",
+        day: 28,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(900),
+      }),
+      movement({
+        id: "unapp-ref",
+        day: 27,
+        kind: "merchantRefund",
+        satispayApproval: "notApproved",
+        nominal: 500,
+        wallet: 500,
+        walletBalance: amount(1000),
+      }),
+      movement({
+        id: "bot",
+        day: 26,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(1000),
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.equal(find(unapprovedNonZero, "unapp-ref")._tag, "RejectedMovement");
+  assert.equal(find(unapprovedNonZero, "unapp-ref").reason, "not_approved");
+  assert.deepEqual(unapprovedNonZero.balanceCheck, {
+    status: "unavailable",
+    reason: "unresolved_or_invalid_wallet_amount",
+  });
+
+  const unapprovedZero = classify(
+    [
+      movement({
+        id: "top",
+        day: 28,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(900),
+      }),
+      movement({
+        id: "unapp-zero",
+        day: 27,
+        kind: "merchantRefund",
+        satispayApproval: "notApproved",
+        nominal: 500,
+        wallet: 0,
+        walletBalance: amount(1000),
+      }),
+      movement({
+        id: "bot",
+        day: 26,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(1000),
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.equal(unapprovedZero.balanceCheck.status, "ok");
+
+  // Import cutoff: exact cutoff date is included; invalid date is rejected (not skipped)
+  const cutoffEdges = classify(
+    [
+      movement({ id: "on-cutoff", day: 20, kind: "other", nominal: -100, wallet: -100 }),
+      movement({
+        id: "bad-date",
+        date: { _tag: "Invalid" },
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+      }),
+    ],
+    { importCutoff: "2026-08-20" },
+  );
+  assert.equal(find(cutoffEdges, "on-cutoff")._tag, "ImportCandidate");
+  assert.equal(find(cutoffEdges, "bad-date")._tag, "RejectedMovement");
+  assert.equal(find(cutoffEdges, "bad-date").reason, "invalid_date");
+});
+
+test("walletBalanceCheck reports non-reverse-chronological, insufficient snapshots, and unsafe calculated ranges", () => {
+  // Invalid date or ascending order -> export_not_reverse_chronological
+  const nonReverse = classify(
+    [
+      movement({
+        id: "older-first",
+        day: 20,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(900),
+      }),
+      movement({
+        id: "newer-second",
+        day: 21,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(800),
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.deepEqual(nonReverse.balanceCheck, {
+    status: "unavailable",
+    reason: "export_not_reverse_chronological",
+  });
+
+  const invalidDateInBalance = classify(
+    [
+      movement({
+        id: "a",
+        date: { _tag: "Invalid" },
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(900),
+      }),
+      movement({
+        id: "b",
+        day: 20,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(1000),
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.deepEqual(invalidDateInBalance.balanceCheck, {
+    status: "unavailable",
+    reason: "export_not_reverse_chronological",
+  });
+
+  // Only one anchor balance -> insufficient_balance_snapshots
+  const singleAnchor = classify(
+    [
+      movement({
+        id: "a",
+        day: 21,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: amount(900),
+      }),
+      movement({
+        id: "b",
+        day: 20,
+        kind: "other",
+        nominal: -100,
+        wallet: -100,
+        walletBalance: absent,
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.deepEqual(singleAnchor.balanceCheck, {
+    status: "unavailable",
+    reason: "insufficient_balance_snapshots",
+  });
+
+  // Calculated change overflow -> unsafe_money_range
+  const calcOverflow = classify(
+    [
+      movement({
+        id: "a",
+        day: 23,
+        kind: "other",
+        nominal: 5e14,
+        wallet: 5e14,
+        walletBalance: amount(1000),
+      }),
+      movement({
+        id: "b",
+        day: 22,
+        kind: "other",
+        nominal: 5e14,
+        wallet: 5e14,
+        walletBalance: absent,
+      }),
+      movement({
+        id: "c",
+        day: 21,
+        kind: "other",
+        nominal: 0,
+        wallet: 0,
+        walletBalance: amount(1000),
+      }),
+    ],
+    { includesWalletBalance: true },
+  );
+  assert.deepEqual(calcOverflow.balanceCheck, {
+    status: "unavailable",
+    reason: "unsafe_money_range",
+  });
 });

@@ -3,8 +3,11 @@ import { strict as assert } from "node:assert";
 import {
   calendarDate,
   parseCents,
+  parseLocalizedNumber,
   centsToMilliunits,
   makeCents,
+  negateCents,
+  satispayTransactionId,
 } from "../src/domain/primitives.ts";
 import { parseSatispayExport } from "../src/infrastructure/satispay-export-reader.ts";
 import { PreparedImportInputError } from "../src/application/prepared-import-input.ts";
@@ -98,4 +101,54 @@ test("account validation retains the specific rejection reason without leaking t
   assert.equal(error._tag, "ImportTargetAccountError");
   assert.equal(error.reason, "Closed");
   assert.equal(JSON.stringify(error).includes("wallet"), false);
+});
+
+test("localized number, cents, calendarDate, negateCents, and transactionId edge cases", () => {
+  assert.equal(negateCents(makeCents(250)), -250);
+  assert.equal(negateCents(makeCents(-250)), 250);
+
+  // Non-string / non-finite / blank inputs
+  assert.equal(parseLocalizedNumber(null), null);
+  assert.equal(parseLocalizedNumber(undefined), null);
+  assert.equal(parseLocalizedNumber({}), null);
+  assert.equal(parseLocalizedNumber(NaN), null);
+  assert.equal(parseLocalizedNumber(Infinity), null);
+  assert.equal(parseLocalizedNumber(""), null);
+  assert.equal(parseLocalizedNumber("   "), null);
+  assert.equal(parseLocalizedNumber("€"), null);
+
+  // Leading/trailing whitespace and partial parentheses
+  assert.equal(parseCents("  12,50  "), 1250);
+  assert.equal(parseCents("(12,50"), null);
+  assert.equal(parseCents("12,50)"), null);
+  assert.equal(parseCents("x(12,50)"), null);
+  assert.equal(parseCents("(12,50)x"), null);
+
+  // US thousands/decimal vs Italian thousands/decimal, dot-only, integers, trailing garbage
+  assert.equal(parseCents("1,234.56"), 123456);
+  assert.equal(parseCents("-1,234,567.89"), -123456789);
+  assert.equal(parseCents("1.234,56"), 123456);
+  assert.equal(parseCents(".50"), 50);
+  assert.equal(parseCents("-.5"), -50);
+  assert.equal(parseCents("42"), 4200);
+  assert.equal(parseCents(".abc"), null);
+  assert.equal(parseCents("12.34abc"), null);
+  assert.equal(parseCents("abc12.34"), null);
+  assert.equal(parseLocalizedNumber("1e309"), null);
+  assert.equal(parseLocalizedNumber("9".repeat(400)), null);
+  // Sub-cent tolerance: tiny float noise rounds to exact cent, larger fractional cents are rejected
+  assert.equal(parseCents(0.000002), null);
+  assert.equal(parseCents(0.0000005), 0);
+
+  // Calendar date strict YYYY-MM-DD anchoring
+  assert.equal(calendarDate("x2026-10-18"), null);
+  assert.equal(calendarDate("2026-10-18x"), null);
+  assert.equal(calendarDate("2026-10-18T00:00:00Z"), null);
+  assert.equal(calendarDate("2026-1-8"), null);
+  assert.equal(calendarDate("2026-10-18"), "2026-10-18");
+
+  // Satispay transaction identifier trims and rejects whitespace-only values
+  assert.equal(satispayTransactionId("   "), null);
+  assert.equal(satispayTransactionId(""), null);
+  assert.equal(satispayTransactionId("  txn-42  "), "txn-42");
 });

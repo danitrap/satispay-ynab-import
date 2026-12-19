@@ -6,18 +6,21 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "format": "prettier --write src tests scripts package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
-    "format:check": "prettier --check src tests scripts package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
+    "format": "prettier --write src tests scripts stryker.config.mjs package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
+    "format:check": "prettier --check src tests scripts stryker.config.mjs package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
     "fixture:satispay": "node scripts/generate-satispay-fixture.mjs",
     "fixture:contracts": "node scripts/generate-contract-fixtures.mjs",
     "smoke:post-deploy": "node scripts/smoke-post-deploy.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "mutate": "stryker run",
+    "mutate:diff": "node scripts/mutate-diff.mjs",
     "check": "tsc --noEmit",
     "check:deps": "depcruise --config .dependency-cruiser.json --output-type err src",
     "check:bundle": "wrangler deploy --dry-run --outdir /tmp/satispay-effect-v4-dry-run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261209.1",
+    "@stryker-mutator/core": "^10.2.0",
     "@swc/core": "^1.16.30",
     "dependency-cruiser": "^18.9.1",
     "prettier": "3.10.2",

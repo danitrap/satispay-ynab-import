@@ -4,3 +4,5 @@ node_modules/
 .wrangler/
 dist/
 vendor/
+reports/
+.stryker-tmp/

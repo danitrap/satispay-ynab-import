@@ -425,6 +425,18 @@ test("benefit and wallet-balance columns are optional and empty cells are absent
   assert.deepEqual(exported.movements[0].walletBalance, amount(1000));
   assert.deepEqual(exported.movements[1].reportedWalletAmount, absent);
   assert.deepEqual(exported.movements[1].walletBalance, absent);
+
+  // Wallet balance at column index 0 is still detected, and extreme JS Dates become Invalid
+  const balanceFirst = ["Disponibilità dopo la transazione", ...headers];
+  const exportedFirst = await Effect.runPromise(
+    readRows([
+      balanceFirst,
+      ["50,00", ...row({ ID: "bal-first", Data: new Date(Date.UTC(100000, 0, 1)) })],
+    ]),
+  );
+  assert.equal(exportedFirst.includesWalletBalance, true);
+  assert.deepEqual(exportedFirst.movements[0].walletBalance, amount(5000));
+  assert.deepEqual(exportedFirst.movements[0].date, { _tag: "Invalid" });
 });
 
 test("headers are matched by name, including a padded identifier column", async () => {
