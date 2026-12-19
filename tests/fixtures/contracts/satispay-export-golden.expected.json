@@ -1,0 +1,188 @@
+{
+  "cutoff": "2026-10-15",
+  "planId": "00000000-0000-4000-8000-000000000101",
+  "accountId": "00000000-0000-4000-8000-000000000201",
+  "preview": {
+    "ok": true,
+    "format": "xlsx",
+    "fileName": "shared-file",
+    "rowCount": 14,
+    "eligible": 10,
+    "skipped": 2,
+    "requiresReview": 3,
+    "provisional": 1,
+    "outflowEur": "44.00",
+    "inflowEur": "1279.00",
+    "netEur": "1235.00",
+    "outflowMilliunits": 44000,
+    "inflowMilliunits": 1279000,
+    "netMilliunits": 1235000,
+    "byType": {
+      "Altro": {
+        "include": 1,
+        "skip": 0,
+        "review": 0
+      },
+      "🏦 Bonifico Bancario in Entrata": {
+        "include": 1,
+        "skip": 0,
+        "review": 0
+      },
+      "🏬 a un Negozio": {
+        "include": 3,
+        "skip": 2,
+        "review": 1
+      },
+      "👤 a una Persona": {
+        "include": 1,
+        "skip": 0,
+        "review": 0
+      },
+      "🎖️ Punti": {
+        "include": 1,
+        "skip": 0,
+        "review": 0
+      },
+      "🔄 Rimborso": {
+        "include": 2,
+        "skip": 0,
+        "review": 2
+      },
+      "🏦 Dalla Banca": {
+        "include": 1,
+        "skip": 0,
+        "review": 0
+      }
+    },
+    "byReason": {
+      "wallet_outflow": 5,
+      "wallet_inflow": 4,
+      "no_availability_movement": 2,
+      "refund_purchase_not_in_export": 1,
+      "not_approved": 2
+    },
+    "refundsAdjusted": 1,
+    "refundsUnresolved": 1,
+    "balanceCheck": {
+      "status": "unavailable",
+      "reason": "unresolved_or_invalid_wallet_amount"
+    },
+    "imported": 0,
+    "message": "Dry run only: nothing sent to YNAB.",
+    "mode": "preview-only"
+  },
+  "prepare": {
+    "ok": true,
+    "mode": "prepare-only",
+    "exported": 14,
+    "olderThanStart": 2,
+    "withoutAvailability": 2,
+    "rejected": 2,
+    "provisional": 1,
+    "inScope": 8,
+    "issues": {
+      "not_approved": 2
+    },
+    "reviewIssues": {
+      "refund_purchase_not_in_export": 1
+    },
+    "requiresReview": 3,
+    "fromDate": "2026-10-15",
+    "inflowMilliunits": 1079000,
+    "outflowMilliunits": 35500,
+    "netMilliunits": 1043500,
+    "refundsAdjusted": 1,
+    "refundsUnresolved": 1,
+    "balanceCheck": {
+      "status": "unavailable",
+      "reason": "unresolved_or_invalid_wallet_amount"
+    },
+    "eligible": 8,
+    "imported": 0,
+    "message": "No transactions have been sent to YNAB"
+  },
+  "ynabCreateTransactionsPayload": {
+    "transactions": [
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-15",
+        "amount": -3400,
+        "payee_name": "Forno Contrattuale",
+        "memo": "Colazione",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:6b1f39a84b09973fe666c9f550ef312d"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-17",
+        "amount": -15000,
+        "payee_name": "Supermercato Contrattuale",
+        "memo": "Spesa wallet e benefit",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:aa96371b437ac930640aa24a05c79145"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-18",
+        "amount": 8500,
+        "payee_name": "Bistrot Contrattuale",
+        "memo": "Rimborso pranzo approvato",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:b3acf97ed716fbaeaccde6769ac329c0"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-20",
+        "amount": 18000,
+        "payee_name": "Libreria Contrattuale",
+        "memo": "[Satispay review] The original purchase is absent from this export. Using reported Disponibilità as the provisional wallet amount. Verify the cash/benefit split, correct the amount, then clear, approve and remove the orange flag.\nRimborso ordine precedente",
+        "cleared": "uncleared",
+        "approved": false,
+        "flag_color": "orange",
+        "import_id": "SPS:f2062ef88b31e72cf8353eecbbe03f71"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-21",
+        "amount": 2500,
+        "payee_name": "Satispay Cashback",
+        "memo": "Premio punti",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:b3f9c1a44460421ff9e6d64b329f0126"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-22",
+        "amount": -12500,
+        "payee_name": "Contatto Contrattuale",
+        "memo": "Quota cena",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:8735aa98cbcb846545c2ad4e18c74e16"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-24",
+        "amount": 1050000,
+        "payee_name": "Banca Contrattuale",
+        "memo": "Bonifico mensile",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:6421c8e02df859332c2e13dec62a3ed0"
+      },
+      {
+        "account_id": "00000000-0000-4000-8000-000000000201",
+        "date": "2026-10-25",
+        "amount": -4600,
+        "payee_name": "Satispay — Altro",
+        "cleared": "cleared",
+        "approved": false,
+        "import_id": "SPS:314406c993fd7ba340f84aa9ea593c9a"
+      }
+    ]
+  }
+}

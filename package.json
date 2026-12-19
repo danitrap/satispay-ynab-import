@@ -9,6 +9,8 @@
     "format": "prettier --write src tests scripts package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
     "format:check": "prettier --check src tests scripts package.json tsconfig.json .prettierrc.json .dependency-cruiser.json",
     "fixture:satispay": "node scripts/generate-satispay-fixture.mjs",
+    "fixture:contracts": "node scripts/generate-contract-fixtures.mjs",
+    "smoke:post-deploy": "node scripts/smoke-post-deploy.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "check": "tsc --noEmit",
     "check:deps": "depcruise --config .dependency-cruiser.json --output-type err src",

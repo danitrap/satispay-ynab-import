@@ -13,3 +13,15 @@ node scripts/generate-satispay-fixture.mjs
 ```
 
 The minimal workbooks include the eight required columns: Data, Nome, Descrizione, Importo, Tipo, Stato, Disponibilità and ID.
+
+## Golden external contract fixtures (`contracts/`)
+
+- `contracts/satispay-export-golden.xlsx`: anonymized 14-row Satispay export exercising purchases, wallet+Buoni Pasto+FlexBen splits, benefit-only rows, an approved matched refund, an unapproved rejected refund, an unresolved provisional refund, a rejected purchase, cashback, P2P, IBAN inflow, empty description/unnamed movement, and pre-cutoff rows.
+- `contracts/satispay-export-golden.expected.json`: golden expected `/preview`, `/prepare`, and serialized YNAB `POST /v1/plans/{plan_id}/transactions` payload (including pinned `SPS:` SHA-256 import IDs).
+- `contracts/ynab-api-golden.json`: anonymized YNAB API v1 request/response payloads (`GET /v1/plans`, `GET /v1/plans/{plan_id}/accounts`, `GET /v1/plans/{plan_id}/accounts/{account_id}`, `POST /v1/plans/{plan_id}/transactions` fresh and partial-duplicate responses, and error envelopes).
+
+Regenerate the golden contract workbook with:
+
+```bash
+npm run fixture:contracts
+```
