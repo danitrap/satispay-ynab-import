@@ -19,13 +19,13 @@
     "check:bundle": "wrangler deploy --dry-run --outdir /tmp/satispay-effect-v4-dry-run"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261209.1",
+    "@cloudflare/workers-types": "^5.20261216.1",
     "@stryker-mutator/core": "^10.2.0",
-    "@swc/core": "^1.16.30",
+    "@swc/core": "^1.16.31",
     "dependency-cruiser": "^18.9.1",
-    "prettier": "3.10.2",
-    "typescript": "^7.0.2",
-    "wrangler": "^4.173.1"
+    "prettier": "3.10.3",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.176.0"
   },
   "dependencies": {
     "effect": "^4.2.1",
