@@ -29,6 +29,6 @@
   },
   "dependencies": {
     "effect": "^4.2.1",
-    "read-excel-file": "^9.3.25"
+    "read-excel-file": "^9.3.29"
   }
 }
