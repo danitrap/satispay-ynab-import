@@ -8,6 +8,7 @@ import {
   negateCents,
   parseCents,
   parseLocalizedNumber,
+  satispayTransactionId,
 } from "../src/domain/primitives.ts";
 import { classifyMovements } from "../src/domain/movement-classification.ts";
 import { prepareImport } from "../src/domain/prepared-import.ts";
@@ -1622,4 +1623,363 @@ test("PBT: re-importing the same or overlapping prepared import is strictly idem
       }),
     { runs: 60, seed: 405 },
   );
+});
+
+// ============================================================================
+// Group E: Arbitrary & Adversarial Unicode/Cell Input Robustness
+// ============================================================================
+
+const unicodeNoisePool = [
+  "a",
+  "Z",
+  "0",
+  "9",
+  ".",
+  ",",
+  "+",
+  "-",
+  "−",
+  "(",
+  ")",
+  "€",
+  " ",
+  "\u00a0",
+  "\t",
+  "\n",
+  "\r",
+  "\0",
+  "à",
+  "è",
+  "ù",
+  "🍕",
+  "🏬",
+  "🔄",
+  "/",
+  "\\",
+  '"',
+  "'",
+  "e",
+  "E",
+];
+
+const unicodeNoiseArb = (minLength = 0, maxLength = 32) =>
+  Arbitrary.array(intBetween(0, unicodeNoisePool.length - 1), { minLength, maxLength }).pipe(
+    Arbitrary.map((indices) => indices.map((i) => unicodeNoisePool[i]).join("")),
+  );
+
+const arbitraryUnicodeStringArb = Arbitrary.all({
+  mode: Arbitrary.schema(
+    Schema.Literals(["schema", "noise", "combined", "proto", "long", "blank"]),
+  ),
+  raw: Arbitrary.schema(Schema.String),
+  noise: unicodeNoiseArb(0, 32),
+  protoKey: Arbitrary.schema(
+    Schema.Literals(["__proto__", "constructor", "toString", "valueOf", "hasOwnProperty", "-"]),
+  ),
+  repeatCount: intBetween(1, 14),
+}).pipe(
+  Arbitrary.map(({ mode, raw, noise, protoKey, repeatCount }) => {
+    switch (mode) {
+      case "schema":
+        return raw;
+      case "noise":
+        return noise;
+      case "combined":
+        return `${raw}${noise}`;
+      case "proto":
+        return protoKey;
+      case "long":
+        return (noise || "🍕Caffè ").repeat(repeatCount);
+      case "blank":
+        return " \t\n\u00a0".repeat(repeatCount % 4);
+    }
+  }),
+);
+
+test("PBT: primitive parsers are total, NaN-free, and safe-integer bounded on arbitrary adversarial inputs", async () => {
+  const unknownValueArb = Arbitrary.all({
+    kind: Arbitrary.schema(
+      Schema.Literals([
+        "string",
+        "number",
+        "nan",
+        "posInf",
+        "negInf",
+        "negZero",
+        "bool",
+        "null",
+        "undefined",
+        "invalidDate",
+        "validDate",
+        "object",
+      ]),
+    ),
+    str: arbitraryUnicodeStringArb,
+    num: Arbitrary.schema(Schema.Number),
+    bool: boolArb,
+    dateStr: validDateArb,
+  }).pipe(
+    Arbitrary.map(({ kind, str, num, bool, dateStr }) => {
+      switch (kind) {
+        case "string":
+          return str;
+        case "number":
+          return num;
+        case "nan":
+          return Number.NaN;
+        case "posInf":
+          return Number.POSITIVE_INFINITY;
+        case "negInf":
+          return Number.NEGATIVE_INFINITY;
+        case "negZero":
+          return -0;
+        case "bool":
+          return bool;
+        case "null":
+          return null;
+        case "undefined":
+          return undefined;
+        case "invalidDate":
+          return new Date(Number.NaN);
+        case "validDate":
+          return new Date(`${dateStr}T12:00:00.000Z`);
+        case "object":
+          return { raw: str };
+      }
+    }),
+  );
+
+  await checkProperty(
+    Arbitrary.all({ value: unknownValueArb, str: arbitraryUnicodeStringArb }),
+    ({ value, str }) => {
+      const parsedNum = parseLocalizedNumber(value);
+      if (parsedNum !== null && (typeof parsedNum !== "number" || !Number.isFinite(parsedNum))) {
+        return false;
+      }
+
+      const parsedCents = parseCents(value);
+      if (parsedCents !== null) {
+        if (!Number.isSafeInteger(parsedCents)) return false;
+        if (parsedNum === null) return false;
+        const milliunits = centsToMilliunits(parsedCents);
+        if (milliunits !== null) {
+          if (!Number.isSafeInteger(milliunits)) return false;
+          if (milliunits !== parsedCents * 10) return false;
+          if (Math.sign(milliunits) !== Math.sign(parsedCents)) return false;
+        }
+      }
+
+      const parsedDate = calendarDate(str);
+      if (parsedDate !== null) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(parsedDate)) return false;
+        const roundTrip = new Date(`${parsedDate}T00:00:00.000Z`);
+        if (Number.isNaN(roundTrip.valueOf())) return false;
+        if (roundTrip.toISOString().slice(0, 10) !== parsedDate) return false;
+      }
+
+      const parsedId = satispayTransactionId(str);
+      const trimmed = str.trim();
+      if (trimmed === "") {
+        if (parsedId !== null) return false;
+      } else {
+        if (parsedId !== trimmed) return false;
+      }
+      return true;
+    },
+    { runs: 250, seed: 501 },
+  );
+});
+
+test("PBT: importIdentity handles arbitrary Unicode, control chars, and prototype keys deterministically", async () => {
+  const arb = Arbitrary.all({
+    a: arbitraryUnicodeStringArb,
+    b: arbitraryUnicodeStringArb,
+  }).pipe(Arbitrary.filter(({ a, b }) => a !== b));
+
+  await checkProperty(
+    arb,
+    ({ a, b }) =>
+      Effect.gen(function* () {
+        const hashA1 = yield* importIdentity(a);
+        const hashA2 = yield* importIdentity(a);
+        const hashB = yield* importIdentity(b);
+        if (!/^SPS:[0-9a-f]{32}$/.test(hashA1)) return false;
+        if (!/^SPS:[0-9a-f]{32}$/.test(hashB)) return false;
+        if (hashA1 !== hashA2) return false;
+        if (hashA1 === hashB) return false;
+        return true;
+      }),
+    { runs: 120, seed: 502 },
+  );
+});
+
+test("PBT: parseSatispayExport -> prepareImport -> toYnabTransaction stays total, NaN-free, and bounded on arbitrary cells and Unicode", async () => {
+  const arbitraryCellArb = Arbitrary.all({
+    kind: Arbitrary.schema(
+      Schema.Literals([
+        "string",
+        "centsNumber",
+        "rawNumber",
+        "nan",
+        "inf",
+        "validDate",
+        "invalidDate",
+        "bool",
+        "null",
+        "undefined",
+      ]),
+    ),
+    str: arbitraryUnicodeStringArb,
+    cents: intBetween(-500_000, 500_000),
+    rawNum: Arbitrary.schema(Schema.Number),
+    dateStr: validDateArb,
+    bool: boolArb,
+  }).pipe(
+    Arbitrary.map(({ kind, str, cents, rawNum, dateStr, bool }) => {
+      switch (kind) {
+        case "string":
+          return str;
+        case "centsNumber":
+          return cents / 100;
+        case "rawNumber":
+          return rawNum;
+        case "nan":
+          return Number.NaN;
+        case "inf":
+          return Number.POSITIVE_INFINITY;
+        case "validDate":
+          return new Date(`${dateStr}T10:00:00.000Z`);
+        case "invalidDate":
+          return new Date(Number.NaN);
+        case "bool":
+          return bool;
+        case "null":
+          return null;
+        case "undefined":
+          return undefined;
+      }
+    }),
+  );
+
+  // Mix fully adversarial rows with semi-valid rows that carry arbitrary Unicode names/descriptions/typeLabels/IDs
+  // so both early rejection paths and full YNAB transaction mapping are exercised.
+  const fuzzRowArb = Arbitrary.all({
+    semiValid: boolArb,
+    dateCell: arbitraryCellArb,
+    validDate: validDateArb,
+    name: arbitraryUnicodeStringArb,
+    description: arbitraryUnicodeStringArb,
+    amountCell: arbitraryCellArb,
+    cents: intBetween(-500_000, 500_000).pipe(Arbitrary.filter((c) => c !== 0)),
+    typeLabel: arbitraryUnicodeStringArb,
+    kindPick: Arbitrary.schema(
+      Schema.Literals(["arbitrary", "🏬 a un Negozio", "🔄 Rimborso", "🎖️ Punti"]),
+    ),
+    statusCell: arbitraryCellArb,
+    walletCell: arbitraryCellArb,
+    mealCell: arbitraryCellArb,
+    flexCell: arbitraryCellArb,
+    balanceCell: arbitraryCellArb,
+    idCell: arbitraryCellArb,
+    unicodeId: arbitraryUnicodeStringArb,
+  }).pipe(
+    Arbitrary.map((r) => {
+      if (!r.semiValid) {
+        return [
+          r.dateCell,
+          r.name,
+          r.description,
+          r.amountCell,
+          r.typeLabel,
+          r.statusCell,
+          r.walletCell,
+          r.mealCell,
+          r.flexCell,
+          r.balanceCell,
+          r.idCell,
+        ];
+      }
+      const type = r.kindPick === "arbitrary" ? r.typeLabel : r.kindPick;
+      return [
+        r.validDate,
+        r.name,
+        r.description,
+        r.cents / 100,
+        type,
+        "✅ Approvato",
+        r.cents / 100,
+        null,
+        null,
+        null,
+        r.unicodeId,
+      ];
+    }),
+  );
+
+  let mappedTransactions = 0;
+
+  await checkProperty(
+    Arbitrary.all({
+      rows: Arbitrary.array(fuzzRowArb, { minLength: 1, maxLength: 12 }),
+      cutoff: validDateArb,
+      accountId: Arbitrary.schema(YnabAccountIdSchema),
+    }),
+    ({ rows, cutoff, accountId }) =>
+      Effect.gen(function* () {
+        const parsed = parseSatispayExport([BASE_HEADERS, ...rows]);
+        if (parsed._tag !== "Export") return false;
+
+        const classified = classifyMovements(parsed.satispayExport);
+        if (classified.movements.length !== parsed.satispayExport.movements.length) return false;
+        if (classified.totals._tag === "Exact") {
+          const { inflowMilliunits, outflowMilliunits, netMilliunits } = classified.totals;
+          if (
+            !Number.isSafeInteger(inflowMilliunits) ||
+            !Number.isSafeInteger(outflowMilliunits) ||
+            !Number.isSafeInteger(netMilliunits)
+          ) {
+            return false;
+          }
+        }
+
+        const prepared = prepareImport(parsed.satispayExport, calendarDate(cutoff));
+        if (prepared.movements.length !== parsed.satispayExport.movements.length) return false;
+
+        for (const item of prepared.movements) {
+          if (item._tag !== "ImportCandidate" && item._tag !== "ProvisionalTransaction") continue;
+          const cents =
+            item._tag === "ImportCandidate" ? item.walletAmount : item.provisionalWalletAmount;
+          if (!Number.isSafeInteger(cents) || cents === 0) return false;
+          if (
+            !Number.isSafeInteger(item.amountMilliunits) ||
+            item.amountMilliunits !== cents * 10
+          ) {
+            return false;
+          }
+
+          const tx = yield* toYnabTransaction(item, accountId);
+          mappedTransactions++;
+          if (tx.accountId !== accountId) return false;
+          if (calendarDate(tx.date) !== tx.date) return false;
+          if (!Number.isSafeInteger(tx.amountMilliunits) || tx.amountMilliunits === 0) return false;
+          if (tx.amountMilliunits % 10 !== 0) return false;
+          if (tx.payee.length < 1 || tx.payee.length > 80) return false;
+          if (!/^SPS:[0-9a-f]{32}$/.test(tx.importId)) return false;
+          if (tx.approved !== false) return false;
+          if (item._tag === "ProvisionalTransaction") {
+            if (tx.cleared !== "uncleared" || tx.flagColor !== "orange") return false;
+            if (!tx.memo || !tx.memo.startsWith("[Satispay review] ") || tx.memo.length > 500) {
+              return false;
+            }
+          } else {
+            if (tx.cleared !== "cleared" || tx.flagColor !== undefined) return false;
+            if (tx.memo !== undefined && tx.memo.length > 200) return false;
+          }
+        }
+        return true;
+      }),
+    { runs: 100, seed: 503 },
+  );
+
+  assert.ok(mappedTransactions > 0);
 });
